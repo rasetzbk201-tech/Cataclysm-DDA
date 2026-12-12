@@ -292,7 +292,8 @@ void draw_compass( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr 
 } // namespace
 
 bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
-                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area )
+                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area,
+                const overlay_data &overlay )
 {
     if( !enabled || area.w <= 0 || area.h <= 0 ) {
         return false;
@@ -300,8 +301,10 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
 
     map &here = get_map();
     avatar &you = get_avatar();
-    // Si el jugador desplazó la vista (mirar alrededor, etc.) se deja la vista 2D.
-    if( you.view_offset != tripoint_rel_ms::zero ) {
+    // Si se está mirando otro nivel en z, la vista 2D es la que lo muestra.
+    // (El desplazamiento en x/y de mirar y apuntar sí se admite: la cámara
+    // sigue en el jugador y el cursor se marca dentro de la vista.)
+    if( you.view_offset.z() != 0 ) {
         return false;
     }
 
@@ -468,6 +471,51 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
     }
 
+    // Franjas de pantalla donde algo a distancia `depth` no queda tapado por una pared
+    // más cercana. `half_span` es el medio ancho (en píxeles) que se revisa alrededor de center_x.
+    const auto visible_clips = [&]( int center_x, int half_span, double depth ) {
+        std::vector<SDL_Rect> clips;
+        if( center_x + half_span < area.x || center_x - half_span > area.x + area.w ) {
+            return clips;
+        }
+        const int first_col = std::max( 0, ( center_x - half_span - area.x ) / col_w );
+        const int last_col = std::min( num_cols - 1, ( center_x + half_span - area.x ) / col_w );
+        int run_start = -1;
+        for( int c = first_col; c <= last_col + 1; c++ ) {
+            const bool visible = c <= last_col && depth < zbuf[c] + 0.01;
+            if( visible && run_start < 0 ) {
+                run_start = c;
+            } else if( !visible && run_start >= 0 ) {
+                const int x0 = area.x + run_start * col_w;
+                const int x1 = std::min( area.x + area.w, area.x + c * col_w );
+                clips.push_back( SDL_Rect{ x0, area.y, x1 - x0, area.h } );
+                run_start = -1;
+            }
+        }
+        return clips;
+    };
+
+    // Posición de una casilla respecto de la cámara:
+    // depth = distancia en la dirección de la mirada, lateral = desvío a la derecha.
+    const double cam_det = dir_x * plane_y - plane_x * dir_y;
+    const auto project = [&]( const tripoint_bub_ms &p, double &depth, double &lateral ) {
+        const double dx = p.x() - pos.x();
+        const double dy = p.y() - pos.y();
+        depth = ( dx * plane_y - plane_x * dy ) / cam_det;
+        lateral = ( dir_x * dy - dir_y * dx ) / cam_det;
+    };
+
+    // Dibuja un rectángulo recortado a una franja
+    const auto fill_clipped = [&]( const SDL_Rect &r, const SDL_Rect &clip, const SDL_Color &c ) {
+        const int x0 = std::max( r.x, clip.x );
+        const int y0 = std::max( r.y, clip.y );
+        const int x1 = std::min( r.x + r.w, clip.x + clip.w );
+        const int y1 = std::min( r.y + r.h, clip.y + clip.h );
+        if( x1 > x0 && y1 > y0 ) {
+            geometry->rect( renderer, SDL_Rect{ x0, y0, x1 - x0, y1 - y0 }, c );
+        }
+    };
+
     // ---- Sprites: monstruos, NPC y objetos del suelo (billboards) ----
     {
         struct billboard {
@@ -555,21 +603,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             const int center_x = area.x + static_cast<int>( ( b.cam + 1.0 ) * 0.5 * area.w );
 
             // Columnas donde el sprite no queda tapado por una pared más cercana
-            const int first_col = std::max( 0, ( center_x - height - area.x ) / col_w );
-            const int last_col = std::min( num_cols - 1, ( center_x + height - area.x ) / col_w );
-            std::vector<SDL_Rect> clips;
-            int run_start = -1;
-            for( int c = first_col; c <= last_col + 1; c++ ) {
-                const bool visible = c <= last_col && b.depth < zbuf[c] + 0.01;
-                if( visible && run_start < 0 ) {
-                    run_start = c;
-                } else if( !visible && run_start >= 0 ) {
-                    const int x0 = area.x + run_start * col_w;
-                    const int x1 = std::min( area.x + area.w, area.x + c * col_w );
-                    clips.push_back( SDL_Rect{ x0, area.y, x1 - x0, area.h } );
-                    run_start = -1;
-                }
-            }
+            const std::vector<SDL_Rect> clips = visible_clips( center_x, height, b.depth );
             if( clips.empty() ) {
                 continue;
             }
@@ -582,6 +616,100 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                                   static_cast<int>( 255 * shade ), clips );
         }
         // draw_fp_sprite deja el recorte de la última franja: se restaura el del área
+        SDL_RenderSetClipRect( renderer.get(), &area );
+    }
+
+    // ---- Mirar y apuntar: cursor, resaltados y línea de tiro ----
+    {
+        const SDL_Color target_color{ 255, 70, 70, 255 };
+        const SDL_Color trail_color{ 255, 200, 70, 255 };
+        const SDL_Color marker_color{ 255, 230, 90, 255 };
+
+        // Trayectoria: puntos sobre el suelo. Igual que en 2D, la línea de apuntado
+        // solo se muestra si el jugador ve el punto final.
+        if( overlay.line.size() > 1 &&
+            ( !overlay.line_is_target || you.sees( here, overlay.line_pos ) ) ) {
+            for( size_t i = 0; i + 1 < overlay.line.size(); i++ ) {
+                const tripoint_bub_ms &p = overlay.line[i];
+                if( p.z() != z ) {
+                    continue;
+                }
+                double depth = 0.0;
+                double lateral = 0.0;
+                project( p, depth, lateral );
+                if( depth < 0.3 || std::abs( lateral / depth ) > 1.2 ) {
+                    continue;
+                }
+                const double line_h = area.h / depth;
+                const int size = std::max( 3, static_cast<int>( line_h * 0.12 ) );
+                const int cx = area.x + static_cast<int>( ( lateral / depth + 1.0 ) * 0.5 * area.w );
+                const int fy = horizon + static_cast<int>( line_h / 2 ) - size;
+                const SDL_Rect dot{ cx - size / 2, fy - size / 2, size, size };
+                const SDL_Color &dot_color = overlay.line_is_target ? target_color : trail_color;
+                for( const SDL_Rect &clip : visible_clips( cx, size, depth - 0.55 ) ) {
+                    fill_clipped( dot, clip, dot_color );
+                }
+            }
+        }
+
+        // Marcadores (cursor, resaltado, punto final de la línea): se usa el sprite del
+        // tileset y, si no existe, un marco simple. Si queda fuera de pantalla se marca
+        // el borde del lado hacia donde hay que girar.
+        const auto draw_marker = [&]( const std::string &id, const tripoint_bub_ms &p,
+        const SDL_Color & color, bool edge_hint ) {
+            if( p.z() != z ) {
+                return;
+            }
+            double depth = 0.0;
+            double lateral = 0.0;
+            project( p, depth, lateral );
+            if( depth < 0.3 || std::abs( lateral / depth ) > 1.3 ) {
+                if( edge_hint && ( p.x() != pos.x() || p.y() != pos.y() ) ) {
+                    const int bar_w = std::max( 6, area.w / 50 );
+                    const int bar_h = area.h / 3;
+                    const int bx = lateral < 0 ? area.x : area.x + area.w - bar_w;
+                    geometry->rect( renderer, SDL_Rect{ bx, horizon - bar_h / 2, bar_w, bar_h }, color );
+                }
+                return;
+            }
+            const double line_h = area.h / depth;
+            const int height = static_cast<int>( line_h * 0.9 );
+            if( height < 4 ) {
+                return;
+            }
+            const int bottom = horizon + static_cast<int>( line_h / 2 );
+            const int cx = area.x + static_cast<int>( ( lateral / depth + 1.0 ) * 0.5 * area.w );
+            const std::vector<SDL_Rect> clips = visible_clips( cx, height, depth - 0.55 );
+            if( clips.empty() ) {
+                return;
+            }
+            if( tiles.draw_fp_sprite( id, TILE_CATEGORY::NONE, cx, bottom, height, 255, clips ) ) {
+                return;
+            }
+            const int t = std::max( 2, height / 14 );
+            const int w = height;
+            const int x = cx - w / 2;
+            const int y = bottom - height;
+            for( const SDL_Rect &clip : clips ) {
+                fill_clipped( SDL_Rect{ x, y, w, t }, clip, color );
+                fill_clipped( SDL_Rect{ x, y + height - t, w, t }, clip, color );
+                fill_clipped( SDL_Rect{ x, y, t, height }, clip, color );
+                fill_clipped( SDL_Rect{ x + w - t, y, t, height }, clip, color );
+            }
+        };
+
+        for( const tripoint_bub_ms &p : overlay.highlights ) {
+            draw_marker( "highlight", p, marker_color, false );
+        }
+        if( overlay.line.size() > 1 && !overlay.line_endpoint_id.empty() &&
+            ( !overlay.line_is_target || you.sees( here, overlay.line_pos ) ) ) {
+            draw_marker( overlay.line_endpoint_id, overlay.line.back(),
+                         overlay.line_is_target ? target_color : trail_color, false );
+        }
+        for( const tripoint_bub_ms &p : overlay.cursors ) {
+            draw_marker( "cursor", p, marker_color, true );
+        }
+        // draw_fp_sprite y los marcos dejan el recorte de la última franja
         SDL_RenderSetClipRect( renderer.get(), &area );
     }
 

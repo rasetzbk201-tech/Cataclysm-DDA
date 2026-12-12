@@ -1356,8 +1356,19 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
 
     const point s = get_window_base_tile_counts( point( width, height ) );
 
-    // En modo mirar/apuntar se mantiene la vista 2D (cursor y línea de tiro)
-    const bool fp_usa_cursor = do_draw_cursor || do_draw_line || do_draw_highlight;
+    // Vista en primera persona: se guarda lo que las animaciones van a pintar
+    // (cursor de mirar, resaltados, línea de tiro), porque se borra antes del final.
+    first_person::overlay_data fp_overlay;
+    if( first_person::is_enabled() ) {
+        fp_overlay.cursors = cursors;
+        fp_overlay.highlights = highlights;
+        if( do_draw_line ) {
+            fp_overlay.line = line_trajectory;
+            fp_overlay.line_is_target = is_target_line;
+            fp_overlay.line_pos = line_pos;
+            fp_overlay.line_endpoint_id = line_endpoint_id;
+        }
+    }
 
     init_light();
     map &here = get_map();
@@ -1950,11 +1961,11 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
 
     // Vista en primera persona: se dibuja encima de la vista 2D ya hecha
     // (así la memoria del mapa se sigue actualizando igual que siempre).
-    if( !fp_usa_cursor ) {
+    {
         const SDL_Rect fp_area = { dest.x, dest.y, width, height };
         printErrorIf( SDL_RenderSetClipRect( renderer.get(), &fp_area ) != 0,
                       "SDL_RenderSetClipRect failed" );
-        if( first_person::draw_view( *this, renderer, geometry, fp_area ) ) {
+        if( first_person::draw_view( *this, renderer, geometry, fp_area, fp_overlay ) ) {
             overlay_strings.clear();
             color_blocks.second.clear();
         }

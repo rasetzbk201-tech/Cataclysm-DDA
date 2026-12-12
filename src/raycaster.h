@@ -8,6 +8,11 @@
 // según la mirada, tecla para alternar con la vista 2D y sprites (monstruos, NPC
 // y objetos del suelo) tomados del tileset.
 
+#include <string>
+#include <vector>
+
+#include "coordinates.h"
+
 #if defined(TILES)
 #include "sdl_geometry.h"
 #include "sdl_wrappers.h"
@@ -33,10 +38,23 @@ int get_facing();
 bool handle_action( action_id &act );
 
 #if defined(TILES)
+// Lo que el juego pide marcar encima del mapa mientras se mira o se apunta
+// (cata_tiles lo recoge antes de dibujar sus propias animaciones).
+struct overlay_data {
+    std::vector<tripoint_bub_ms> cursors;     // cursor de "mirar"
+    std::vector<tripoint_bub_ms> highlights;  // casillas resaltadas
+    std::vector<tripoint_bub_ms> line;        // trayectoria de apuntado/lanzamiento
+    bool line_is_target = false;              // true = línea de apuntado, false = estela
+    tripoint_bub_ms line_pos;                 // casilla objetivo de la línea
+    std::string line_endpoint_id;             // sprite del extremo de la línea
+};
+
 // Dibuja la vista en primera persona dentro de `area`.
-// Devuelve false (sin dibujar nada) si la vista está desactivada.
+// Devuelve false (sin dibujar nada) si la vista está desactivada o no se puede usar
+// (por ejemplo al mirar otro nivel en z).
 bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
-                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area );
+                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area,
+                const overlay_data &overlay );
 #endif
 
 } // namespace first_person
