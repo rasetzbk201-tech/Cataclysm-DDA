@@ -3077,6 +3077,41 @@
   },
   {
     "type": "keybinding",
+    "name": "Alternar vista 2D / primera persona",
+    "category": "DEFAULTMODE",
+    "id": "fp_toggle",
+    "bindings": [ { "input_method": "keyboard_char", "key": "}" }, { "input_method": "keyboard_code", "key": "]", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: girar a la izquierda",
+    "category": "DEFAULTMODE",
+    "id": "fp_turn_left",
+    "bindings": [ { "input_method": "keyboard_char", "key": "H" }, { "input_method": "keyboard_code", "key": "h", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: girar a la derecha",
+    "category": "DEFAULTMODE",
+    "id": "fp_turn_right",
+    "bindings": [ { "input_method": "keyboard_char", "key": "L" }, { "input_method": "keyboard_code", "key": "l", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: avanzar",
+    "category": "DEFAULTMODE",
+    "id": "fp_forward",
+    "bindings": [ { "input_method": "keyboard_char", "key": "K" }, { "input_method": "keyboard_code", "key": "k", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: retroceder",
+    "category": "DEFAULTMODE",
+    "id": "fp_back",
+    "bindings": [ { "input_method": "keyboard_char", "key": "J" }, { "input_method": "keyboard_code", "key": "j", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
     "name": "Action menu",
     "category": "DEFAULTMODE",
     "id": "action_menu",
