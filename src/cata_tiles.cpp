@@ -1,5 +1,6 @@
 #if defined(TILES)
 #include "cata_tiles.h"
+#include "raycaster.h"
 
 #include <algorithm>
 #include <array>
@@ -1355,6 +1356,9 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
 
     const point s = get_window_base_tile_counts( point( width, height ) );
 
+    // En modo mirar/apuntar se mantiene la vista 2D (cursor y línea de tiro)
+    const bool fp_usa_cursor = do_draw_cursor || do_draw_line || do_draw_highlight;
+
     init_light();
     map &here = get_map();
     const visibility_variables &cache = here.get_visibility_variables_cache();
@@ -1941,6 +1945,18 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
             draw_from_id_string( "cursor", TILE_CATEGORY::NONE, empty_string,
                                  tripoint_bub_ms( you.pos_bub().xy(), center.z() ) + indicator_offset->xy(),
                                  0, 0, lit_level::LIT, false );
+        }
+    }
+
+    // Vista en primera persona: se dibuja encima de la vista 2D ya hecha
+    // (así la memoria del mapa se sigue actualizando igual que siempre).
+    if( !fp_usa_cursor ) {
+        const SDL_Rect fp_area = { dest.x, dest.y, width, height };
+        printErrorIf( SDL_RenderSetClipRect( renderer.get(), &fp_area ) != 0,
+                      "SDL_RenderSetClipRect failed" );
+        if( first_person::draw_view( renderer, geometry, fp_area ) ) {
+            overlay_strings.clear();
+            color_blocks.second.clear();
         }
     }
 

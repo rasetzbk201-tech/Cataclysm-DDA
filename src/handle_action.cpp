@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "action.h"
+#include "raycaster.h"
 #include "activity_actor_definitions.h"
 #include "advanced_inv.h"
 #include "auto_note.h"
@@ -3187,6 +3188,12 @@ bool game::handle_action()
             if( act == ACTION_NULL ) {
                 return false;
             }
+        }
+
+        // Vista en primera persona: alternar y girar no gastan turno;
+        // avanzar/retroceder se convierten en un paso normal.
+        if( first_person::handle_action( act ) ) {
+            return false;
         }
 
         if( can_action_change_worldstate( act ) ) {

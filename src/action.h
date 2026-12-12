@@ -353,6 +353,16 @@ enum action_id : int {
     ACTION_DISPLAY_NPC_ATTACK_POTENTIAL,
     /** Toggle timing of the game hours */
     ACTION_TOGGLE_HOUR_TIMER,
+    /** Primera persona: alternar vista 2D / primera persona */
+    ACTION_FP_TOGGLE,
+    /** Primera persona: girar 45 grados a la izquierda */
+    ACTION_FP_TURN_LEFT,
+    /** Primera persona: girar 45 grados a la derecha */
+    ACTION_FP_TURN_RIGHT,
+    /** Primera persona: avanzar hacia donde se mira */
+    ACTION_FP_FORWARD,
+    /** Primera persona: retroceder */
+    ACTION_FP_BACK,
     /** Not an action, serves as count of enumerated actions */
     NUM_ACTIONS
     /**@}*/

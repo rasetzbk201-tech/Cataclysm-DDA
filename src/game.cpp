@@ -2820,6 +2820,11 @@ input_context get_default_mode_input_context()
     ctxt.register_action( "toggle_auto_pickup" );
     ctxt.register_action( "toggle_thief_mode" );
     ctxt.register_action( "toggle_prevent_occlusion" );
+    ctxt.register_action( "fp_toggle" );
+    ctxt.register_action( "fp_turn_left" );
+    ctxt.register_action( "fp_turn_right" );
+    ctxt.register_action( "fp_forward" );
+    ctxt.register_action( "fp_back" );
     ctxt.register_action( "diary" );
     ctxt.register_action( "action_menu" );
     ctxt.register_action( "main_menu" );

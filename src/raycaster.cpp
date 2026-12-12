@@ -1,0 +1,464 @@
+#include "raycaster.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <string>
+
+#include "action.h"
+#include "avatar.h"
+#include "coordinates.h"
+#include "enums.h"
+#include "game.h"
+#include "level_cache.h"
+#include "lightmap.h"
+#include "map.h"
+#include "map_memory.h"
+#include "map_scale_constants.h"
+#include "mapdata.h"
+#include "messages.h"
+#include "point.h"
+#include "string_formatter.h"
+#include "type_id.h"
+
+#if defined(TILES)
+#include "sdl_utils.h"
+#endif
+
+#if defined(__ANDROID__)
+// Definida en sdltiles.cpp: agrega a la barra de acceso rápido la tecla
+// asignada a la acción.
+extern bool add_best_key_for_action_to_quick_shortcuts( action_id action,
+        const std::string &category, bool back );
+#endif
+
+namespace first_person
+{
+
+namespace
+{
+
+bool enabled = false;
+int facing = 0; // 0 = norte, en sentido horario de a 45 grados
+
+// Desplazamiento en casillas para cada una de las 8 direcciones.
+// En CDDA la y crece hacia el sur.
+constexpr std::array<point, 8> facing_delta = {{
+        point( 0, -1 ), point( 1, -1 ), point( 1, 0 ), point( 1, 1 ),
+        point( 0, 1 ), point( -1, 1 ), point( -1, 0 ), point( -1, -1 )
+    }
+};
+
+const char *facing_name( int f )
+{
+    static const std::array<const char *, 8> names = {{
+            "norte", "noreste", "este", "sureste", "sur", "suroeste", "oeste", "noroeste"
+        }
+    };
+    return names[( ( f % 8 ) + 8 ) % 8];
+}
+
+void request_redraw()
+{
+    if( g ) {
+        g->invalidate_main_ui_adaptor();
+    }
+}
+
+#if defined(__ANDROID__)
+void add_android_shortcuts()
+{
+    // Al entrar en primera persona, deja a mano girar y avanzar/retroceder.
+    // 'back' = false para que queden al frente de la barra.
+    add_best_key_for_action_to_quick_shortcuts( ACTION_FP_BACK, "DEFAULTMODE", false );
+    add_best_key_for_action_to_quick_shortcuts( ACTION_FP_FORWARD, "DEFAULTMODE", false );
+    add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_RIGHT, "DEFAULTMODE", false );
+    add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_LEFT, "DEFAULTMODE", false );
+    add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TOGGLE, "DEFAULTMODE", false );
+}
+#endif
+
+} // namespace
+
+bool is_enabled()
+{
+    return enabled;
+}
+
+int get_facing()
+{
+    return facing;
+}
+
+bool handle_action( action_id &act )
+{
+    switch( act ) {
+        case ACTION_FP_TOGGLE:
+            enabled = !enabled;
+            if( enabled ) {
+                add_msg( m_info, string_format( "Vista en primera persona (mirando al %s).",
+                                                facing_name( facing ) ) );
+#if defined(__ANDROID__)
+                add_android_shortcuts();
+#endif
+            } else {
+                add_msg( m_info, std::string( "Vista 2D." ) );
+            }
+            request_redraw();
+            return true; // no gasta turno
+
+        case ACTION_FP_TURN_LEFT:
+        case ACTION_FP_TURN_RIGHT:
+            facing = ( facing + ( act == ACTION_FP_TURN_RIGHT ? 1 : 7 ) ) % 8;
+            add_msg( m_info, string_format( "Mirando al %s.", facing_name( facing ) ) );
+            request_redraw();
+            return true; // girar la cámara no gasta turno
+
+        case ACTION_FP_FORWARD:
+        case ACTION_FP_BACK: {
+            if( !enabled ) {
+                add_msg( m_info, std::string( "Avanzar/retroceder solo funciona en la vista en primera persona." ) );
+                return true;
+            }
+            point d = facing_delta[facing];
+            if( act == ACTION_FP_BACK ) {
+                d = point( -d.x, -d.y );
+            }
+            // Se convierte en el paso normal en esa dirección: el juego
+            // aplica el costo de movimiento, correr/agacharse, puertas, etc.
+            // iso_rotate::yes deshace la rotación que el juego aplica en
+            // tilesets isométricos, así el paso siempre coincide con la mirada.
+            act = get_movement_action_from_delta( tripoint_rel_ms( d.x, d.y, 0 ), iso_rotate::yes );
+            return false;
+        }
+
+        default:
+            return false;
+    }
+}
+
+#if defined(TILES)
+
+namespace
+{
+
+SDL_Color scale_color( const SDL_Color &c, double f )
+{
+    f = std::clamp( f, 0.0, 1.0 );
+    return SDL_Color{
+        static_cast<Uint8>( c.r * f ),
+        static_cast<Uint8>( c.g * f ),
+        static_cast<Uint8>( c.b * f ),
+        255
+    };
+}
+
+SDL_Color to_gray( const SDL_Color &c )
+{
+    const Uint8 v = static_cast<Uint8>( ( c.r * 30 + c.g * 59 + c.b * 11 ) / 100 );
+    return SDL_Color{ v, v, v, 255 };
+}
+
+SDL_Color lerp_color( const SDL_Color &a, const SDL_Color &b, double t )
+{
+    t = std::clamp( t, 0.0, 1.0 );
+    return SDL_Color{
+        static_cast<Uint8>( a.r + ( b.r - a.r ) * t ),
+        static_cast<Uint8>( a.g + ( b.g - a.g ) * t ),
+        static_cast<Uint8>( a.b + ( b.b - a.b ) * t ),
+        255
+    };
+}
+
+// Evita que una pared de color muy oscuro (p. ej. negro) se pierda en el fondo.
+SDL_Color ensure_visible( SDL_Color c )
+{
+    const int brightest = std::max( { c.r, c.g, c.b } );
+    if( brightest < 90 ) {
+        const int add = 90 - brightest;
+        c.r = static_cast<Uint8>( std::min( 255, c.r + add ) );
+        c.g = static_cast<Uint8>( std::min( 255, c.g + add ) );
+        c.b = static_cast<Uint8>( std::min( 255, c.b + add ) );
+    }
+    c.a = 255;
+    return c;
+}
+
+// Color sólido de una casilla que bloquea la visión y que el jugador ve ahora.
+// Usa el color del símbolo del mueble/terreno (el mismo del modo ASCII).
+SDL_Color seen_wall_color( const map &here, const tripoint_bub_ms &p )
+{
+    if( here.has_furn( p ) ) {
+        const furn_id f = here.furn( p );
+        if( !f->transparent ) {
+            return ensure_visible( curses_color_to_SDL( f->color() ) );
+        }
+    }
+    const ter_id t = here.ter( p );
+    if( !t->transparent ) {
+        return ensure_visible( curses_color_to_SDL( t->color() ) );
+    }
+    // Lo opaco que no es mueble ni terreno: partes de vehículo (puertas, paneles...)
+    return SDL_Color{ 110, 120, 140, 255 };
+}
+
+bool is_seen( lit_level ll )
+{
+    // Igual que map::get_visibility: LOW, LIT y BRIGHT se ven con claridad.
+    return ll == lit_level::LOW || ll == lit_level::LIT || ll == lit_level::BRIGHT;
+}
+
+// ¿La memoria del jugador recuerda en esa casilla algo que tapa la vista?
+bool remembered_as_opaque( const avatar &you, const tripoint_abs_ms &p )
+{
+    const memorized_tile &mt = you.get_memorized_tile( p );
+    const std::string &ter = mt.get_ter_id();
+    if( !ter.empty() ) {
+        const ter_str_id tid( ter );
+        if( tid.is_valid() && !tid->transparent ) {
+            return true;
+        }
+    }
+    const std::string &dec = mt.get_dec_id();
+    if( !dec.empty() ) {
+        const furn_str_id fid( dec );
+        if( fid.is_valid() && !fid->transparent ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum class hit_kind : int {
+    none,
+    seen,
+    memory
+};
+
+struct ray_hit {
+    hit_kind kind = hit_kind::none;
+    double dist = 0.0;
+    int side = 0; // 0 = cara este/oeste, 1 = cara norte/sur
+    point cell;
+    SDL_Color color{ 0, 0, 0, 255 };
+};
+
+// Rellena una franja horizontal con un degradado en `bands` pasos.
+void draw_gradient( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
+                    int x, int y, int w, int h, const SDL_Color &from, const SDL_Color &to,
+                    int bands )
+{
+    if( h <= 0 || w <= 0 ) {
+        return;
+    }
+    bands = std::max( 1, std::min( bands, h ) );
+    for( int i = 0; i < bands; i++ ) {
+        const int y0 = y + h * i / bands;
+        const int y1 = y + h * ( i + 1 ) / bands;
+        const double t = bands > 1 ? static_cast<double>( i ) / ( bands - 1 ) : 0.0;
+        geometry->rect( renderer, SDL_Rect{ x, y0, w, y1 - y0 }, lerp_color( from, to, t ) );
+    }
+}
+
+// Pequeña brújula arriba al centro: 8 puntos, el de la mirada resaltado.
+void draw_compass( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
+                   const SDL_Rect &area )
+{
+    const int s = std::max( 3, area.h / 80 );
+    const int radius = s * 3;
+    const int cx = area.x + area.w / 2;
+    const int cy = area.y + radius + s * 2;
+    for( int i = 0; i < 8; i++ ) {
+        const point d = facing_delta[i];
+        const int px = cx + d.x * radius - s / 2;
+        const int py = cy + d.y * radius - s / 2;
+        const bool active = i == facing;
+        const SDL_Color c = active ? SDL_Color{ 255, 220, 80, 255 } : SDL_Color{ 90, 90, 90, 255 };
+        const int size = active ? s + 2 : s;
+        geometry->rect( renderer, SDL_Rect{ px - ( size - s ) / 2, py - ( size - s ) / 2, size, size }, c );
+    }
+    // punto central (el jugador)
+    geometry->rect( renderer, SDL_Rect{ cx - s / 2, cy - s / 2, s, s }, SDL_Color{ 200, 200, 200, 255 } );
+}
+
+} // namespace
+
+bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
+                const SDL_Rect &area )
+{
+    if( !enabled || area.w <= 0 || area.h <= 0 ) {
+        return false;
+    }
+
+    map &here = get_map();
+    avatar &you = get_avatar();
+    // Si el jugador desplazó la vista (mirar alrededor, etc.) se deja la vista 2D.
+    if( you.view_offset != tripoint_rel_ms::zero ) {
+        return false;
+    }
+
+    const tripoint_bub_ms pos = you.pos_bub( here );
+    const int z = pos.z();
+    if( pos.x() < 0 || pos.y() < 0 || pos.x() >= MAPSIZE_X || pos.y() >= MAPSIZE_Y ) {
+        return false;
+    }
+    const level_cache &ch = here.access_cache( z );
+
+    // ---- Fondo: techo (o cielo) y suelo ----
+    const bool outside = ch.outside_cache[pos.x()][pos.y()];
+    const bool low_light = ch.visibility_cache[pos.x()][pos.y()] == lit_level::LOW;
+    const double ambient = low_light ? 0.55 : 1.0;
+    const int horizon = area.y + area.h / 2;
+
+    const SDL_Color top_color = outside ? SDL_Color{ 40, 55, 85, 255 } : SDL_Color{ 45, 42, 40, 255 };
+    const SDL_Color floor_near = SDL_Color{ 80, 72, 62, 255 };
+    const SDL_Color far_color = SDL_Color{ 8, 8, 10, 255 };
+
+    geometry->rect( renderer, area, SDL_Color{ 0, 0, 0, 255 } );
+    draw_gradient( renderer, geometry, area.x, area.y, area.w, horizon - area.y,
+                   scale_color( top_color, ambient ), far_color, 16 );
+    draw_gradient( renderer, geometry, area.x, horizon, area.w, area.y + area.h - horizon,
+                   far_color, scale_color( floor_near, ambient ), 16 );
+
+    // ---- Cámara ----
+    const point fd = facing_delta[facing];
+    const double len = std::sqrt( static_cast<double>( fd.x * fd.x + fd.y * fd.y ) );
+    const double dir_x = fd.x / len;
+    const double dir_y = fd.y / len;
+    // Plano de cámara perpendicular a la mirada (hacia la derecha en pantalla).
+    // 0.66 da un campo de visión de unos 66 grados.
+    constexpr double fov_plane = 0.66;
+    const double plane_x = -dir_y * fov_plane;
+    const double plane_y = dir_x * fov_plane;
+
+    const double pos_x = pos.x() + 0.5;
+    const double pos_y = pos.y() + 0.5;
+    const double max_dist = MAX_VIEW_DISTANCE;
+    const int max_steps = MAX_VIEW_DISTANCE * 3;
+
+    // Ancho de cada columna en píxeles: ~320 rayos por cuadro alcanzan y
+    // mantienen bajo el costo en el celular.
+    const int col_w = std::max( 1, area.w / 320 );
+
+    point prev_cell( -1, -1 );
+    int prev_side = -1;
+
+    for( int sx = 0; sx < area.w; sx += col_w ) {
+        const int w = std::min( col_w, area.w - sx );
+        const double camera_x = 2.0 * ( sx + w * 0.5 ) / area.w - 1.0;
+        const double ray_x = dir_x + plane_x * camera_x;
+        const double ray_y = dir_y + plane_y * camera_x;
+
+        int map_x = pos.x();
+        int map_y = pos.y();
+        const double delta_x = ray_x == 0.0 ? 1e30 : std::abs( 1.0 / ray_x );
+        const double delta_y = ray_y == 0.0 ? 1e30 : std::abs( 1.0 / ray_y );
+        int step_x = 0;
+        int step_y = 0;
+        double side_x = 0.0;
+        double side_y = 0.0;
+        if( ray_x < 0 ) {
+            step_x = -1;
+            side_x = ( pos_x - map_x ) * delta_x;
+        } else {
+            step_x = 1;
+            side_x = ( map_x + 1.0 - pos_x ) * delta_x;
+        }
+        if( ray_y < 0 ) {
+            step_y = -1;
+            side_y = ( pos_y - map_y ) * delta_y;
+        } else {
+            step_y = 1;
+            side_y = ( map_y + 1.0 - pos_y ) * delta_y;
+        }
+
+        ray_hit hit;
+        for( int i = 0; i < max_steps; i++ ) {
+            int side = 0;
+            if( side_x < side_y ) {
+                side_x += delta_x;
+                map_x += step_x;
+                side = 0;
+            } else {
+                side_y += delta_y;
+                map_y += step_y;
+                side = 1;
+            }
+            if( map_x < 0 || map_y < 0 || map_x >= MAPSIZE_X || map_y >= MAPSIZE_Y ) {
+                break;
+            }
+            const double dist = side == 0 ? side_x - delta_x : side_y - delta_y;
+            if( dist > max_dist ) {
+                break;
+            }
+
+            const lit_level ll = ch.visibility_cache[map_x][map_y];
+            if( is_seen( ll ) ) {
+                // La casilla se ve ahora: ¿bloquea la visión? (sin contar
+                // humo/campos, que no son paredes)
+                if( !ch.transparent_cache_wo_fields[map_x][map_y] ) {
+                    const tripoint_bub_ms p( map_x, map_y, z );
+                    SDL_Color c = seen_wall_color( here, p );
+                    if( ll == lit_level::LOW ) {
+                        // Poca luz: se ve en monocromo, como en la vista 2D
+                        c = scale_color( to_gray( c ), 0.7 );
+                    }
+                    hit.kind = hit_kind::seen;
+                    hit.color = c;
+                    hit.dist = dist;
+                    hit.side = side;
+                    hit.cell = point( map_x, map_y );
+                    break;
+                }
+            } else {
+                // No se ve: solo se dibuja si el jugador la recuerda como pared.
+                // Si no la conoce, el rayo sigue (no revelamos nada nuevo).
+                const tripoint_abs_ms abs_p = here.get_abs( tripoint_bub_ms( map_x, map_y, z ) );
+                if( remembered_as_opaque( you, abs_p ) ) {
+                    hit.kind = hit_kind::memory;
+                    hit.color = SDL_Color{ 70, 72, 85, 255 };
+                    hit.dist = dist;
+                    hit.side = side;
+                    hit.cell = point( map_x, map_y );
+                    break;
+                }
+            }
+        }
+
+        if( hit.kind == hit_kind::none ) {
+            prev_cell = point( -1, -1 );
+            prev_side = -1;
+            continue;
+        }
+
+        const double dist = std::max( hit.dist, 0.05 );
+        // Sombreado: cara norte/sur algo más oscura y atenuación por distancia
+        double shade = hit.side == 1 ? 0.78 : 1.0;
+        shade *= std::max( 0.18, 1.0 / ( 1.0 + dist * 0.12 ) );
+        if( hit.kind == hit_kind::memory ) {
+            shade *= 0.8;
+        }
+        // Borde oscuro donde empieza otra casilla o cara: marca los bloques
+        const bool edge = hit.cell != prev_cell || hit.side != prev_side;
+        if( edge && sx > 0 ) {
+            shade *= 0.55;
+        }
+        prev_cell = hit.cell;
+        prev_side = hit.side;
+
+        const SDL_Color c = scale_color( hit.color, shade );
+        const int line_h = static_cast<int>( area.h / dist );
+        const int top = std::max( area.y, horizon - line_h / 2 );
+        const int bottom = std::min( area.y + area.h, horizon + line_h / 2 );
+        if( bottom > top ) {
+            geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top }, c );
+        }
+    }
+
+    draw_compass( renderer, geometry, area );
+    return true;
+}
+
+#endif // TILES
+
+} // namespace first_person

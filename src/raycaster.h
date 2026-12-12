@@ -1,0 +1,42 @@
+#pragma once
+#ifndef CATA_SRC_RAYCASTER_H
+#define CATA_SRC_RAYCASTER_H
+
+// Vista en primera persona estilo dungeon crawler (Eye of the Beholder).
+// Raycasting DDA sobre las casillas del mapa del nivel z del jugador.
+// Pasos 1 y 2: paredes de color sólido, giro de 45 grados sin gastar turno,
+// avanzar/retroceder según la mirada, y tecla para alternar con la vista 2D.
+
+#if defined(TILES)
+#include "sdl_geometry.h"
+#include "sdl_wrappers.h"
+#endif
+
+enum action_id : int;
+
+namespace first_person
+{
+
+// true si la vista en primera persona está activada
+bool is_enabled();
+
+// Dirección de la mirada: 0 = norte, 1 = noreste, 2 = este ... 7 = noroeste
+int get_facing();
+
+// Procesa las acciones propias de la primera persona.
+// Devuelve true si la acción quedó resuelta y NO debe gastar turno
+// (alternar vista, girar). Para avanzar/retroceder convierte `act`
+// en la acción de movimiento correspondiente y devuelve false, así el
+// juego la procesa como un paso normal (con su costo de turno).
+bool handle_action( action_id &act );
+
+#if defined(TILES)
+// Dibuja la vista en primera persona dentro de `area`.
+// Devuelve false (sin dibujar nada) si la vista está desactivada.
+bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
+                const SDL_Rect &area );
+#endif
+
+} // namespace first_person
+
+#endif // CATA_SRC_RAYCASTER_H

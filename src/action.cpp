@@ -343,6 +343,16 @@ std::string action_ident( action_id act )
             return "debug_npc_attack_potential";
         case ACTION_TOGGLE_HOUR_TIMER:
             return "debug_hour_timer";
+        case ACTION_FP_TOGGLE:
+            return "fp_toggle";
+        case ACTION_FP_TURN_LEFT:
+            return "fp_turn_left";
+        case ACTION_FP_TURN_RIGHT:
+            return "fp_turn_right";
+        case ACTION_FP_FORWARD:
+            return "fp_forward";
+        case ACTION_FP_BACK:
+            return "fp_back";
         case ACTION_TOGGLE_DEBUG_MODE:
             return "debug_mode";
         case ACTION_ZOOM_OUT:
@@ -877,6 +887,9 @@ action_id handle_action_menu( map &here )
             REGISTER_ACTION( ACTION_ZONES );
             REGISTER_ACTION( ACTION_MAP );
             REGISTER_ACTION( ACTION_SKY );
+#if defined(TILES)
+            REGISTER_ACTION( ACTION_FP_TOGGLE );
+#endif
         } else if( category == _( "Inventory" ) ) {
             REGISTER_ACTION( ACTION_INVENTORY );
             REGISTER_ACTION( ACTION_ADVANCEDINV );
