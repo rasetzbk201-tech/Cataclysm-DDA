@@ -1,0 +1,53 @@
+name: Compilar APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Liberar espacio en disco
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+
+      - name: Instalar herramientas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools gettext
+
+      - name: Copiar datos y graficos al APK
+        run: |
+          mkdir -p android/app/src/main/assets
+          rm -rf android/app/src/main/assets/data android/app/src/main/assets/gfx
+          cp -rL data android/app/src/main/assets/
+          cp -rL gfx android/app/src/main/assets/
+
+      - name: Crear clave de firma de prueba
+        working-directory: ./android
+        run: |
+          keytool -genkeypair -keystore a.keystore -alias a -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Prueba"
+          printf "keyPassword=123456\nkeyAlias=a\nstorePassword=123456\nstoreFile=%s/a.keystore\n" "$PWD" > keystore.properties
+
+      - name: Compilar (solo arm64)
+        working-directory: ./android
+        run: |
+          chmod +x gradlew
+          ./gradlew -Pj=$(nproc) -Pabi_arm_32=false assembleExperimentalRelease
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: cdda-apk
+          path: android/app/build/outputs/apk/**/*.apk
