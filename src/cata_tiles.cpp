@@ -1954,7 +1954,7 @@ void cata_tiles::draw( const point &dest, const tripoint_bub_ms &center, int wid
         const SDL_Rect fp_area = { dest.x, dest.y, width, height };
         printErrorIf( SDL_RenderSetClipRect( renderer.get(), &fp_area ) != 0,
                       "SDL_RenderSetClipRect failed" );
-        if( first_person::draw_view( renderer, geometry, fp_area ) ) {
+        if( first_person::draw_view( *this, renderer, geometry, fp_area ) ) {
             overlay_strings.clear();
             color_blocks.second.clear();
         }
@@ -2981,6 +2981,45 @@ bool cata_tiles::draw_from_id_string_internal( const std::string &id, TILE_CATEG
     draw_tile_at( display_tile, screen_pos, loc_rand, rota, ll,
                   nv_color_active, retract, height_3d, offset );
 
+    return true;
+}
+
+bool cata_tiles::draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x,
+                                 int bottom_y, int height, int shade, const std::vector<SDL_Rect> &clips )
+{
+    if( height <= 0 || clips.empty() ) {
+        return false;
+    }
+    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, "" );
+    if( !res ) {
+        return false;
+    }
+    const std::vector<int> *picked = res->tile().fg.pick( 0 );
+    if( !picked || picked->empty() ) {
+        return false;
+    }
+    const texture *tex = tileset_ptr->get_tile( ( *picked )[0] );
+    if( !tex ) {
+        return false;
+    }
+    int tex_w = 0;
+    int tex_h = 0;
+    std::tie( tex_w, tex_h ) = tex->dimension();
+    if( tex_w <= 0 || tex_h <= 0 ) {
+        return false;
+    }
+    SDL_Rect dst;
+    dst.h = height;
+    dst.w = std::max( 1, height * tex_w / tex_h );
+    dst.x = center_x - dst.w / 2;
+    dst.y = bottom_y - height;
+    const Uint8 shade_u8 = static_cast<Uint8>( std::clamp( shade, 0, 255 ) );
+    for( const SDL_Rect &clip : clips ) {
+        printErrorIf( SDL_RenderSetClipRect( renderer.get(), &clip ) != 0,
+                      "SDL_RenderSetClipRect failed" );
+        printErrorIf( tex->render_copy_shaded( renderer, &dst, shade_u8 ) != 0,
+                      "SDL_RenderCopyEx() failed" );
+    }
     return true;
 }
 

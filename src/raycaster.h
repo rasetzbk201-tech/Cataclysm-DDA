@@ -4,8 +4,9 @@
 
 // Vista en primera persona estilo dungeon crawler (Eye of the Beholder).
 // Raycasting DDA sobre las casillas del mapa del nivel z del jugador.
-// Pasos 1 y 2: paredes de color sólido, giro de 45 grados sin gastar turno,
-// avanzar/retroceder según la mirada, y tecla para alternar con la vista 2D.
+// Paredes de color sólido, giro de 45 grados sin gastar turno, avanzar/retroceder
+// según la mirada, tecla para alternar con la vista 2D y sprites (monstruos, NPC
+// y objetos del suelo) tomados del tileset.
 
 #if defined(TILES)
 #include "sdl_geometry.h"
@@ -13,6 +14,7 @@
 #endif
 
 enum action_id : int;
+class cata_tiles;
 
 namespace first_person
 {
@@ -33,8 +35,8 @@ bool handle_action( action_id &act );
 #if defined(TILES)
 // Dibuja la vista en primera persona dentro de `area`.
 // Devuelve false (sin dibujar nada) si la vista está desactivada.
-bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
-                const SDL_Rect &area );
+bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
+                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area );
 #endif
 
 } // namespace first_person

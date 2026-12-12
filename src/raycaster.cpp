@@ -4,12 +4,17 @@
 #include <array>
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "action.h"
 #include "avatar.h"
+#include "character.h"
+#include "creature.h"
+#include "creature_tracker.h"
 #include "coordinates.h"
 #include "enums.h"
 #include "game.h"
+#include "item.h"
 #include "level_cache.h"
 #include "lightmap.h"
 #include "map.h"
@@ -17,11 +22,14 @@
 #include "map_scale_constants.h"
 #include "mapdata.h"
 #include "messages.h"
+#include "monster.h"
+#include "mtype.h"
 #include "point.h"
 #include "string_formatter.h"
 #include "type_id.h"
 
 #if defined(TILES)
+#include "cata_tiles.h"
 #include "sdl_utils.h"
 #endif
 
@@ -283,8 +291,8 @@ void draw_compass( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr 
 
 } // namespace
 
-bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
-                const SDL_Rect &area )
+bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
+                const GeometryRenderer_Ptr &geometry, const SDL_Rect &area )
 {
     if( !enabled || area.w <= 0 || area.h <= 0 ) {
         return false;
@@ -339,6 +347,10 @@ bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &ge
     // Ancho de cada columna en píxeles: ~320 rayos por cuadro alcanzan y
     // mantienen bajo el costo en el celular.
     const int col_w = std::max( 1, area.w / 320 );
+
+    // Distancia de la pared en cada columna: sirve para tapar sprites que quedan detrás
+    const int num_cols = ( area.w + col_w - 1 ) / col_w;
+    std::vector<double> zbuf( num_cols, 1e30 );
 
     point prev_cell( -1, -1 );
     int prev_side = -1;
@@ -432,6 +444,7 @@ bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &ge
         }
 
         const double dist = std::max( hit.dist, 0.05 );
+        zbuf[sx / col_w] = dist;
         // Sombreado: cara norte/sur algo más oscura y atenuación por distancia
         double shade = hit.side == 1 ? 0.78 : 1.0;
         shade *= std::max( 0.18, 1.0 / ( 1.0 + dist * 0.12 ) );
@@ -453,6 +466,123 @@ bool draw_view( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &ge
         if( bottom > top ) {
             geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top }, c );
         }
+    }
+
+    // ---- Sprites: monstruos, NPC y objetos del suelo (billboards) ----
+    {
+        struct billboard {
+            std::string id;
+            TILE_CATEGORY category = TILE_CATEGORY::NONE;
+            double depth = 0.0;     // distancia en la dirección de la mirada
+            double cam = 0.0;       // posición horizontal en pantalla: -1 (izq.) a 1 (der.)
+            double height_scale = 1.0; // 1.0 = alto de una pared
+            lit_level ll = lit_level::LIT;
+        };
+        std::vector<billboard> boards;
+        constexpr int range = 20;
+        // Resuelve (casilla - jugador) = depth * dir + lateral * plane
+        const double det = dir_x * plane_y - plane_x * dir_y;
+        creature_tracker &tracker = get_creature_tracker();
+        for( int dy = -range; dy <= range; dy++ ) {
+            for( int dx = -range; dx <= range; dx++ ) {
+                if( dx == 0 && dy == 0 ) {
+                    continue;
+                }
+                const int cx = pos.x() + dx;
+                const int cy = pos.y() + dy;
+                if( cx < 0 || cy < 0 || cx >= MAPSIZE_X || cy >= MAPSIZE_Y ) {
+                    continue;
+                }
+                const double depth = ( dx * plane_y - plane_x * dy ) / det;
+                if( depth < 0.3 || depth > range ) {
+                    continue;
+                }
+                const double lateral = ( dir_x * dy - dir_y * dx ) / det;
+                const double cam = lateral / depth;
+                if( std::abs( cam ) > 1.3 ) {
+                    continue;
+                }
+                const lit_level ll = ch.visibility_cache[cx][cy];
+                if( !is_seen( ll ) ) {
+                    continue;
+                }
+                const tripoint_bub_ms p( cx, cy, z );
+                billboard b;
+                b.depth = depth;
+                b.cam = cam;
+                b.ll = ll;
+
+                Creature *critter = tracker.creature_at( p, true );
+                if( critter != nullptr && !critter->is_avatar() && you.sees( here, *critter ) ) {
+                    if( const monster *m = critter->as_monster() ) {
+                        b.id = m->type->id.str();
+                        b.category = TILE_CATEGORY::MONSTER;
+                        b.height_scale = 0.9;
+                    } else if( const Character *c = critter->as_character() ) {
+                        b.id = c->male ? "npc_male" : "npc_female";
+                        b.category = TILE_CATEGORY::NONE;
+                        b.height_scale = 0.9;
+                    }
+                } else if( here.has_items( p ) ) {
+                    map_stack stack = here.i_at( p );
+                    if( !stack.empty() ) {
+                        b.id = stack.begin()->typeId().str();
+                        b.category = TILE_CATEGORY::ITEM;
+                        b.height_scale = 0.3;
+                    }
+                }
+                if( !b.id.empty() ) {
+                    boards.push_back( std::move( b ) );
+                }
+            }
+        }
+
+        // De lejos a cerca, y como mucho 80 sprites por cuadro
+        std::sort( boards.begin(), boards.end(), []( const billboard & a, const billboard & b ) {
+            return a.depth > b.depth;
+        } );
+        if( boards.size() > 80 ) {
+            boards.erase( boards.begin(), boards.end() - 80 );
+        }
+
+        for( const billboard &b : boards ) {
+            const double line_h = area.h / b.depth;
+            const int height = static_cast<int>( line_h * b.height_scale );
+            if( height < 2 ) {
+                continue;
+            }
+            const int bottom = horizon + static_cast<int>( line_h / 2 );
+            const int center_x = area.x + static_cast<int>( ( b.cam + 1.0 ) * 0.5 * area.w );
+
+            // Columnas donde el sprite no queda tapado por una pared más cercana
+            const int first_col = std::max( 0, ( center_x - height - area.x ) / col_w );
+            const int last_col = std::min( num_cols - 1, ( center_x + height - area.x ) / col_w );
+            std::vector<SDL_Rect> clips;
+            int run_start = -1;
+            for( int c = first_col; c <= last_col + 1; c++ ) {
+                const bool visible = c <= last_col && b.depth < zbuf[c] + 0.01;
+                if( visible && run_start < 0 ) {
+                    run_start = c;
+                } else if( !visible && run_start >= 0 ) {
+                    const int x0 = area.x + run_start * col_w;
+                    const int x1 = std::min( area.x + area.w, area.x + c * col_w );
+                    clips.push_back( SDL_Rect{ x0, area.y, x1 - x0, area.h } );
+                    run_start = -1;
+                }
+            }
+            if( clips.empty() ) {
+                continue;
+            }
+
+            double shade = std::max( 0.3, 1.0 / ( 1.0 + b.depth * 0.12 ) );
+            if( b.ll == lit_level::LOW ) {
+                shade *= 0.6;
+            }
+            tiles.draw_fp_sprite( b.id, b.category, center_x, bottom, height,
+                                  static_cast<int>( 255 * shade ), clips );
+        }
+        // draw_fp_sprite deja el recorte de la última franja: se restaura el del área
+        SDL_RenderSetClipRect( renderer.get(), &area );
     }
 
     draw_compass( renderer, geometry, area );

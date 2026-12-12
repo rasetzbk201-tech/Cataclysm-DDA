@@ -137,6 +137,17 @@ class texture
             srcrect( rect ) { }
         texture() = default;
 
+        /// Igual que render_copy_ex (sin rotación ni volteo) pero oscurece el sprite:
+        /// shade 255 = sin cambio, 0 = negro. Lo usa la vista en primera persona.
+        int render_copy_shaded( const SDL_Renderer_Ptr &renderer, const SDL_Rect *const dstrect,
+                                const Uint8 shade ) const {
+            SDL_SetTextureColorMod( sdl_texture_ptr.get(), shade, shade, shade );
+            const int ret = SDL_RenderCopyEx( renderer.get(), sdl_texture_ptr.get(), &srcrect, dstrect, 0,
+                                              nullptr, SDL_FLIP_NONE );
+            SDL_SetTextureColorMod( sdl_texture_ptr.get(), 255, 255, 255 );
+            return ret;
+        }
+
         /// Returns the width (first) and height (second) of the stored texture.
         std::pair<int, int> dimension() const {
             return std::make_pair( srcrect.w, srcrect.h );
@@ -453,6 +464,12 @@ class cata_tiles
         void draw( const point &dest, const tripoint_bub_ms &center, int width, int height,
                    std::multimap<point, formatted_text> &overlay_strings,
                    color_block_overlay_container &color_blocks );
+        /// Vista en primera persona: dibuja el sprite de `id` escalado a `height` píxeles de alto,
+        /// centrado en `center_x` y apoyado en `bottom_y`. Se dibuja una vez por cada
+        /// rectángulo de `clips` (las franjas de pantalla donde no hay una pared delante).
+        /// Devuelve false si el tileset no tiene sprite para ese id.
+        bool draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x, int bottom_y,
+                             int height, int shade, const std::vector<SDL_Rect> &clips );
         void draw_om( const point &dest, const tripoint_abs_omt &center_abs_omt, bool blink );
 
         /** Minimap functionality */
