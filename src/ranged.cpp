@@ -1,4 +1,5 @@
 #include "ranged.h"
+#include "raycaster.h"
 
 #include <algorithm>
 #include <cmath>
@@ -3058,7 +3059,9 @@ bool target_ui::handle_cursor_movement( const std::string &action, bool &skip_re
         }
     } else if( const std::optional<tripoint_rel_ms> delta = ctxt.get_direction_rel_ms( action ) ) {
         // Shift view/cursor with directional keys
-        shift_view_or_cursor( delta.value() );
+        tripoint_rel_ms rel_delta = delta.value();
+        first_person::rotate_cursor_delta( rel_delta ); // flechas relativas a la mirada
+        shift_view_or_cursor( rel_delta );
     } else if( action == "SELECT" &&
                ( mouse_pos = ctxt.get_coordinates( g->w_terrain, g->ter_view_p.raw().xy() ) ) ) {
         // Set pos by clicking with mouse

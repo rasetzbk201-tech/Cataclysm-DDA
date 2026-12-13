@@ -49,6 +49,12 @@ namespace
 bool enabled = false;
 int facing = 0; // 0 = norte, en sentido horario de a 45 grados
 
+// Mirar/apuntar: mientras hay un cursor en pantalla las flechas se interpretan
+// respecto a `cursor_basis` (la mirada al entrar en el modo) y la cámara gira
+// sola hacia el cursor, sin mover al jugador.
+bool cursor_active = false;
+int cursor_basis = 0;
+
 // Desplazamiento en casillas para cada una de las 8 direcciones.
 // En CDDA la y crece hacia el sur.
 constexpr std::array<point, 8> facing_delta = {{
@@ -96,6 +102,24 @@ bool is_enabled()
 int get_facing()
 {
     return facing;
+}
+
+void rotate_cursor_delta( tripoint_rel_ms &delta )
+{
+    if( !enabled || !cursor_active || ( delta.x() == 0 && delta.y() == 0 ) ) {
+        return;
+    }
+    const int sx = ( delta.x() > 0 ) - ( delta.x() < 0 );
+    const int sy = ( delta.y() > 0 ) - ( delta.y() < 0 );
+    const int mag = std::max( std::abs( delta.x() ), std::abs( delta.y() ) );
+    for( int i = 0; i < 8; i++ ) {
+        if( facing_delta[i].x == sx && facing_delta[i].y == sy ) {
+            const point &rotated = facing_delta[( i + cursor_basis ) % 8];
+            delta.x() = rotated.x * mag;
+            delta.y() = rotated.y * mag;
+            return;
+        }
+    }
 }
 
 bool handle_action( action_id &act )
@@ -330,6 +354,25 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                    scale_color( top_color, ambient ), far_color, 16 );
     draw_gradient( renderer, geometry, area.x, horizon, area.w, area.y + area.h - horizon,
                    far_color, scale_color( floor_near, ambient ), 16 );
+
+    // ---- Mirar / apuntar: la cámara gira hacia el cursor (el jugador no se mueve) ----
+    if( overlay.cursors.empty() ) {
+        cursor_active = false;
+    } else {
+        if( !cursor_active ) {
+            cursor_active = true;
+            cursor_basis = facing; // las flechas serán relativas a esta mirada
+        }
+        const tripoint_bub_ms &cur = overlay.cursors.back();
+        const int cdx = cur.x() - pos.x();
+        const int cdy = cur.y() - pos.y();
+        if( cur.z() == z && ( cdx != 0 || cdy != 0 ) ) {
+            // 0 = norte, creciendo en sentido horario; se redondea a múltiplos de 45 grados
+            const double angle = std::atan2( static_cast<double>( cdx ), static_cast<double>( -cdy ) );
+            const int octant = static_cast<int>( std::lround( angle / 0.7853981633974483 ) );
+            facing = ( ( octant % 8 ) + 8 ) % 8;
+        }
+    }
 
     // ---- Cámara ----
     const point fd = facing_delta[facing];

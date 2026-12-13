@@ -173,6 +173,7 @@
 #include "pickup.h"
 #include "player_activity.h"
 #include "popup.h"
+#include "raycaster.h"
 #include "profession.h"
 #include "proficiency.h"
 #include "recipe.h"
@@ -8243,6 +8244,7 @@ look_around_result game::look_around(
                 }
             }
         } else if( std::optional<tripoint_rel_ms> vec = ctxt.get_direction_rel_ms( action ) ) {
+            first_person::rotate_cursor_delta( *vec ); // flechas relativas a la mirada
             if( fast_scroll ) {
                 vec->x() *= soffset;
                 vec->y() *= soffset;

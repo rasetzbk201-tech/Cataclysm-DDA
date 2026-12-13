@@ -37,6 +37,12 @@ int get_facing();
 // juego la procesa como un paso normal (con su costo de turno).
 bool handle_action( action_id &act );
 
+// Modo mirar/apuntar con la primera persona activada: convierte un movimiento del
+// cursor (arriba/abajo/izquierda/derecha del mapa) en uno relativo a hacia dónde
+// miraba la cámara al entrar en ese modo. "Arriba" mueve el cursor hacia adelante.
+// No hace nada si la primera persona está desactivada o no se está mirando/apuntando.
+void rotate_cursor_delta( tripoint_rel_ms &delta );
+
 #if defined(TILES)
 // Lo que el juego pide marcar encima del mapa mientras se mira o se apunta
 // (cata_tiles lo recoge antes de dibujar sus propias animaciones).
