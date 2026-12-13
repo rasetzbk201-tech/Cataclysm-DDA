@@ -8258,6 +8258,9 @@ look_around_result game::look_around(
             result.peek_action = PA_BLIND_THROW;
         } else if( action == "throw_blind_wielded" ) {
             result.peek_action = PA_BLIND_THROW_WIELDED;
+        } else if( ( action == "zoom_in" || action == "zoom_out" ) &&
+                   first_person::dolly( action == "zoom_in" ? 1 : -1 ) ) {
+            // primera persona: Z/z adelantan o retrasan la cámara (no cambian el zoom del mapa)
         } else if( action == "zoom_in" ) {
             center.xy() = lp.xy();
             zoom_in();

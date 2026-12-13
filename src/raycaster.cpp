@@ -55,6 +55,14 @@ int facing = 0; // 0 = norte, en sentido horario de a 45 grados
 bool cursor_active = false;
 int cursor_basis = 0;
 
+// Z/z con la primera persona activa: casillas que la cámara se adelanta (+) o retrasa (-)
+// respecto de su posición base, siguiendo la dirección de la mirada.
+int dolly_steps = 0;
+constexpr int max_dolly = 12;
+// Para devolver la cámara al jugador cuando éste cambia de casilla
+bool last_player_pos_valid = false;
+tripoint_bub_ms last_player_pos;
+
 // Desplazamiento en casillas para cada una de las 8 direcciones.
 // En CDDA la y crece hacia el sur.
 constexpr std::array<point, 8> facing_delta = {{
@@ -84,6 +92,8 @@ void add_android_shortcuts()
 {
     // Al entrar en primera persona, deja a mano girar y avanzar/retroceder.
     // 'back' = false para que queden al frente de la barra.
+    add_best_key_for_action_to_quick_shortcuts( ACTION_ZOOM_OUT, "DEFAULTMODE", false );
+    add_best_key_for_action_to_quick_shortcuts( ACTION_ZOOM_IN, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_BACK, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_FORWARD, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_RIGHT, "DEFAULTMODE", false );
@@ -102,6 +112,16 @@ bool is_enabled()
 int get_facing()
 {
     return facing;
+}
+
+bool dolly( int direction )
+{
+    if( !enabled ) {
+        return false;
+    }
+    dolly_steps = std::clamp( dolly_steps + direction, -max_dolly, max_dolly );
+    request_redraw();
+    return true;
 }
 
 void rotate_cursor_delta( tripoint_rel_ms &delta )
@@ -127,6 +147,7 @@ bool handle_action( action_id &act )
     switch( act ) {
         case ACTION_FP_TOGGLE:
             enabled = !enabled;
+            dolly_steps = 0;
             if( enabled ) {
                 add_msg( m_info, string_format( "Vista en primera persona (mirando al %s).",
                                                 facing_name( facing ) ) );
@@ -142,6 +163,7 @@ bool handle_action( action_id &act )
         case ACTION_FP_TURN_LEFT:
         case ACTION_FP_TURN_RIGHT:
             facing = ( facing + ( act == ACTION_FP_TURN_RIGHT ? 1 : 7 ) ) % 8;
+            dolly_steps = 0;
             add_msg( m_info, string_format( "Mirando al %s.", facing_name( facing ) ) );
             request_redraw();
             return true; // girar la cámara no gasta turno
@@ -152,6 +174,7 @@ bool handle_action( action_id &act )
                 add_msg( m_info, std::string( "Avanzar/retroceder solo funciona en la vista en primera persona." ) );
                 return true;
             }
+            dolly_steps = 0;
             point d = facing_delta[facing];
             if( act == ACTION_FP_BACK ) {
                 d = point( -d.x, -d.y );
@@ -163,6 +186,12 @@ bool handle_action( action_id &act )
             act = get_movement_action_from_delta( tripoint_rel_ms( d.x, d.y, 0 ), iso_rotate::yes );
             return false;
         }
+
+        case ACTION_ZOOM_IN:
+        case ACTION_ZOOM_OUT:
+            // Con la primera persona activa, Z/z mueven la cámara en vez de cambiar el
+            // zoom del mapa. Si está desactivada, el zoom normal sigue funcionando.
+            return dolly( act == ACTION_ZOOM_IN ? 1 : -1 );
 
         default:
             return false;
@@ -294,7 +323,7 @@ void draw_gradient( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr
 
 // Pequeña brújula arriba al centro: 8 puntos, el de la mirada resaltado.
 void draw_compass( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
-                   const SDL_Rect &area )
+                   const SDL_Rect &area, bool displaced )
 {
     const int s = std::max( 3, area.h / 80 );
     const int radius = s * 3;
@@ -310,7 +339,9 @@ void draw_compass( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr 
         geometry->rect( renderer, SDL_Rect{ px - ( size - s ) / 2, py - ( size - s ) / 2, size, size }, c );
     }
     // punto central (el jugador)
-    geometry->rect( renderer, SDL_Rect{ cx - s / 2, cy - s / 2, s, s }, SDL_Color{ 200, 200, 200, 255 } );
+    // Punto central: gris normalmente, celeste si la cámara no está en el jugador
+    geometry->rect( renderer, SDL_Rect{ cx - s / 2, cy - s / 2, s, s },
+                    displaced ? SDL_Color{ 90, 210, 255, 255 } : SDL_Color{ 200, 200, 200, 255 } );
 }
 
 } // namespace
@@ -332,12 +363,77 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         return false;
     }
 
-    const tripoint_bub_ms pos = you.pos_bub( here );
-    const int z = pos.z();
-    if( pos.x() < 0 || pos.y() < 0 || pos.x() >= MAPSIZE_X || pos.y() >= MAPSIZE_Y ) {
+    const tripoint_bub_ms player_pos = you.pos_bub( here );
+    const int z = player_pos.z();
+    if( player_pos.x() < 0 || player_pos.y() < 0 || player_pos.x() >= MAPSIZE_X ||
+        player_pos.y() >= MAPSIZE_Y ) {
         return false;
     }
     const level_cache &ch = here.access_cache( z );
+
+    // Si el jugador se movió (por cualquier medio), la cámara vuelve a su sitio
+    if( !last_player_pos_valid || last_player_pos != player_pos ) {
+        dolly_steps = 0;
+    }
+    last_player_pos = player_pos;
+    last_player_pos_valid = true;
+
+    // ---- Mirar / apuntar ----
+    // Al entrar se guarda la mirada: las flechas serán relativas a ella.
+    if( overlay.cursors.empty() ) {
+        if( cursor_active ) {
+            dolly_steps = 0; // al salir del modo la cámara vuelve a su sitio
+        }
+        cursor_active = false;
+    } else if( !cursor_active ) {
+        cursor_active = true;
+        cursor_basis = facing;
+        dolly_steps = 0;
+    }
+    const bool aiming = !overlay.line.empty();
+    const bool looking = cursor_active && !aiming;
+    if( aiming ) {
+        // Apuntar: la cámara se queda en el jugador y gira hacia el objetivo
+        const tripoint_bub_ms &cur = overlay.cursors.back();
+        const int cdx = cur.x() - player_pos.x();
+        const int cdy = cur.y() - player_pos.y();
+        if( cur.z() == z && ( cdx != 0 || cdy != 0 ) ) {
+            // 0 = norte, creciendo en sentido horario; se redondea a múltiplos de 45 grados
+            const double angle = std::atan2( static_cast<double>( cdx ), static_cast<double>( -cdy ) );
+            const int octant = static_cast<int>( std::lround( angle / 0.7853981633974483 ) );
+            facing = ( ( octant % 8 ) + 8 ) % 8;
+        }
+    }
+
+    // ---- Posición de la cámara ----
+    // Mirar: la cámara se mueve con el cursor, como si el personaje caminara hasta allí
+    // (el personaje no se mueve). Z/z la adelantan o retrasan por casillas libres.
+    tripoint_bub_ms cam_pos = player_pos;
+    if( looking ) {
+        const tripoint_bub_ms &cur = overlay.cursors.back();
+        if( cur.z() == z && cur.x() >= 0 && cur.y() >= 0 && cur.x() < MAPSIZE_X &&
+            cur.y() < MAPSIZE_Y ) {
+            cam_pos = cur;
+        }
+    }
+    {
+        const int sign = dolly_steps >= 0 ? 1 : -1;
+        const point step = facing_delta[facing];
+        int applied = 0;
+        for( int i = 0; i < std::abs( dolly_steps ); i++ ) {
+            const int nx = cam_pos.x() + step.x * sign;
+            const int ny = cam_pos.y() + step.y * sign;
+            if( nx < 0 || ny < 0 || nx >= MAPSIZE_X || ny >= MAPSIZE_Y ||
+                !ch.transparent_cache_wo_fields[nx][ny] ) {
+                break; // no se atraviesan paredes
+            }
+            cam_pos = tripoint_bub_ms( nx, ny, z );
+            applied++;
+        }
+        dolly_steps = applied * sign;
+    }
+    const tripoint_bub_ms pos = cam_pos; // a partir de aquí `pos` es la cámara
+    const bool displaced = pos.x() != player_pos.x() || pos.y() != player_pos.y();
 
     // ---- Fondo: techo (o cielo) y suelo ----
     const bool outside = ch.outside_cache[pos.x()][pos.y()];
@@ -354,25 +450,6 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                    scale_color( top_color, ambient ), far_color, 16 );
     draw_gradient( renderer, geometry, area.x, horizon, area.w, area.y + area.h - horizon,
                    far_color, scale_color( floor_near, ambient ), 16 );
-
-    // ---- Mirar / apuntar: la cámara gira hacia el cursor (el jugador no se mueve) ----
-    if( overlay.cursors.empty() ) {
-        cursor_active = false;
-    } else {
-        if( !cursor_active ) {
-            cursor_active = true;
-            cursor_basis = facing; // las flechas serán relativas a esta mirada
-        }
-        const tripoint_bub_ms &cur = overlay.cursors.back();
-        const int cdx = cur.x() - pos.x();
-        const int cdy = cur.y() - pos.y();
-        if( cur.z() == z && ( cdx != 0 || cdy != 0 ) ) {
-            // 0 = norte, creciendo en sentido horario; se redondea a múltiplos de 45 grados
-            const double angle = std::atan2( static_cast<double>( cdx ), static_cast<double>( -cdy ) );
-            const int octant = static_cast<int>( std::lround( angle / 0.7853981633974483 ) );
-            facing = ( ( octant % 8 ) + 8 ) % 8;
-        }
-    }
 
     // ---- Cámara ----
     const point fd = facing_delta[facing];
@@ -604,7 +681,12 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 b.ll = ll;
 
                 Creature *critter = tracker.creature_at( p, true );
-                if( critter != nullptr && !critter->is_avatar() && you.sees( here, *critter ) ) {
+                if( critter != nullptr && critter->is_avatar() ) {
+                    // El jugador visto desde otra posición de la cámara
+                    b.id = you.male ? "player_male" : "player_female";
+                    b.category = TILE_CATEGORY::NONE;
+                    b.height_scale = 0.9;
+                } else if( critter != nullptr && you.sees( here, *critter ) ) {
                     if( const monster *m = critter->as_monster() ) {
                         b.id = m->type->id.str();
                         b.category = TILE_CATEGORY::MONSTER;
@@ -754,9 +836,20 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
         // draw_fp_sprite y los marcos dejan el recorte de la última franja
         SDL_RenderSetClipRect( renderer.get(), &area );
+
+        // Mirar: la cámara está sobre el cursor, así que se marca el centro de la pantalla
+        if( looking ) {
+            const int arm = std::max( 6, area.h / 40 );
+            const int th = std::max( 2, area.h / 200 );
+            const int mx = area.x + area.w / 2;
+            geometry->rect( renderer, SDL_Rect{ mx - arm, horizon - th / 2, arm - th, th }, marker_color );
+            geometry->rect( renderer, SDL_Rect{ mx + th, horizon - th / 2, arm - th, th }, marker_color );
+            geometry->rect( renderer, SDL_Rect{ mx - th / 2, horizon - arm, th, arm - th }, marker_color );
+            geometry->rect( renderer, SDL_Rect{ mx - th / 2, horizon + th, th, arm - th }, marker_color );
+        }
     }
 
-    draw_compass( renderer, geometry, area );
+    draw_compass( renderer, geometry, area, displaced );
     return true;
 }
 

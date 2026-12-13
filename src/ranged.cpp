@@ -2830,6 +2830,9 @@ target_handler::trajectory target_ui::run()
                 toggle_snap_to_target();
             }
             shifting_view = !shifting_view;
+        } else if( ( action == "zoom_in" || action == "zoom_out" ) &&
+                   first_person::dolly( action == "zoom_in" ? 1 : -1 ) ) {
+            // primera persona: Z/z adelantan o retrasan la cámara (no cambian el zoom del mapa)
         } else if( action == "zoom_in" ) {
             g->zoom_in();
             g->mark_main_ui_adaptor_resize();

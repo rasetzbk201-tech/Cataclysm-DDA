@@ -43,6 +43,12 @@ bool handle_action( action_id &act );
 // No hace nada si la primera persona está desactivada o no se está mirando/apuntando.
 void rotate_cursor_delta( tripoint_rel_ms &delta );
 
+// Z/z (zoom) con la primera persona activa: mueve la cámara una casilla hacia adelante
+// (direction = 1) o hacia atrás (direction = -1) sin mover al personaje.
+// Devuelve true si la primera persona está activa y la tecla quedó consumida;
+// false si no, para que el zoom normal del mapa funcione como siempre.
+bool dolly( int direction );
+
 #if defined(TILES)
 // Lo que el juego pide marcar encima del mapa mientras se mira o se apunta
 // (cata_tiles lo recoge antes de dibujar sus propias animaciones).
