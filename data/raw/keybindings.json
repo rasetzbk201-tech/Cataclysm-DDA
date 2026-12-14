@@ -3112,6 +3112,62 @@
   },
   {
     "type": "keybinding",
+    "name": "Primera persona: girar a la izquierda",
+    "category": "LOOK",
+    "id": "fp_turn_left",
+    "bindings": [ { "input_method": "keyboard_char", "key": "H" }, { "input_method": "keyboard_code", "key": "h", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: girar a la derecha",
+    "category": "LOOK",
+    "id": "fp_turn_right",
+    "bindings": [ { "input_method": "keyboard_char", "key": "L" }, { "input_method": "keyboard_code", "key": "l", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: adelantar la cámara",
+    "category": "LOOK",
+    "id": "fp_forward",
+    "bindings": [ { "input_method": "keyboard_char", "key": "K" }, { "input_method": "keyboard_code", "key": "k", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: retrasar la cámara",
+    "category": "LOOK",
+    "id": "fp_back",
+    "bindings": [ { "input_method": "keyboard_char", "key": "J" }, { "input_method": "keyboard_code", "key": "j", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: girar a la izquierda",
+    "category": "TARGET",
+    "id": "fp_turn_left",
+    "bindings": [ { "input_method": "keyboard_char", "key": "H" }, { "input_method": "keyboard_code", "key": "h", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: girar a la derecha",
+    "category": "TARGET",
+    "id": "fp_turn_right",
+    "bindings": [ { "input_method": "keyboard_char", "key": "L" }, { "input_method": "keyboard_code", "key": "l", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: adelantar la cámara",
+    "category": "TARGET",
+    "id": "fp_forward",
+    "bindings": [ { "input_method": "keyboard_char", "key": "K" }, { "input_method": "keyboard_code", "key": "k", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
+    "name": "Primera persona: retrasar la cámara",
+    "category": "TARGET",
+    "id": "fp_back",
+    "bindings": [ { "input_method": "keyboard_char", "key": "J" }, { "input_method": "keyboard_code", "key": "j", "mod": [ "shift" ] } ]
+  },
+  {
+    "type": "keybinding",
     "name": "Action menu",
     "category": "DEFAULTMODE",
     "id": "action_menu",
