@@ -2982,10 +2982,12 @@ void target_ui::init_window_and_input()
     w_target = catacurses::newwin( height, width, point( TERMX - width, top ) );
 
     ctxt = input_context( "TARGET" );
-    ctxt.register_action( "fp_turn_left" );
-    ctxt.register_action( "fp_turn_right" );
-    ctxt.register_action( "fp_forward" );
-    ctxt.register_action( "fp_back" );
+    if( first_person::is_enabled() ) {
+        ctxt.register_action( "fp_turn_left" );
+        ctxt.register_action( "fp_turn_right" );
+        ctxt.register_action( "fp_forward" );
+        ctxt.register_action( "fp_back" );
+    }
     ctxt.set_iso( true );
     ctxt.register_directions();
     ctxt.register_action( "COORDINATE" );

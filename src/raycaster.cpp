@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "action.h"
@@ -38,6 +39,8 @@
 // asignada a la acción.
 extern bool add_best_key_for_action_to_quick_shortcuts( action_id action,
         const std::string &category, bool back );
+// Definida en sdltiles.cpp: quita de la barra de acceso rápido la tecla de la acción.
+extern void remove_action_from_quick_shortcuts( action_id action, const std::string &category );
 #endif
 
 namespace first_person
@@ -86,6 +89,18 @@ void request_redraw()
 }
 
 #if defined(__ANDROID__)
+// Quita los botones de girar y avanzar/retroceder de todas las barras de acceso rápido
+// (juego normal, mirar y apuntar). El botón de alternar la vista se queda.
+void remove_android_shortcuts()
+{
+    for( const char *category : { "DEFAULTMODE", "LOOK", "TARGET" } ) {
+        remove_action_from_quick_shortcuts( ACTION_FP_TURN_LEFT, category );
+        remove_action_from_quick_shortcuts( ACTION_FP_TURN_RIGHT, category );
+        remove_action_from_quick_shortcuts( ACTION_FP_FORWARD, category );
+        remove_action_from_quick_shortcuts( ACTION_FP_BACK, category );
+    }
+}
+
 void add_android_shortcuts()
 {
     // Al entrar en primera persona, deja a mano girar y avanzar/retroceder.
@@ -150,6 +165,17 @@ void rotate_cursor_delta( tripoint_rel_ms &delta )
 
 bool handle_action( action_id &act )
 {
+#if defined(__ANDROID__)
+    // Al empezar, si la primera persona está apagada, no deben quedar sus botones
+    // en la barra (pudieron guardarse de una sesión anterior).
+    static bool shortcuts_checked = false;
+    if( !shortcuts_checked ) {
+        shortcuts_checked = true;
+        if( !enabled ) {
+            remove_android_shortcuts();
+        }
+    }
+#endif
     switch( act ) {
         case ACTION_FP_TOGGLE:
             enabled = !enabled;
@@ -162,12 +188,18 @@ bool handle_action( action_id &act )
 #endif
             } else {
                 add_msg( m_info, std::string( "Vista 2D." ) );
+#if defined(__ANDROID__)
+                remove_android_shortcuts();
+#endif
             }
             request_redraw();
             return true; // no gasta turno
 
         case ACTION_FP_TURN_LEFT:
         case ACTION_FP_TURN_RIGHT:
+            if( !enabled ) {
+                return true; // en la vista 2D estas teclas no se usan
+            }
             facing = ( facing + ( act == ACTION_FP_TURN_RIGHT ? 1 : 7 ) ) % 8;
             dolly_steps = 0;
             add_msg( m_info, string_format( "Mirando al %s.", facing_name( facing ) ) );
@@ -177,8 +209,7 @@ bool handle_action( action_id &act )
         case ACTION_FP_FORWARD:
         case ACTION_FP_BACK: {
             if( !enabled ) {
-                add_msg( m_info, std::string( "Avanzar/retroceder solo funciona en la vista en primera persona." ) );
-                return true;
+                return true; // en la vista 2D estas teclas no se usan
             }
             dolly_steps = 0;
             point d = facing_delta[facing];
@@ -270,20 +301,26 @@ bool is_seen( lit_level ll )
 }
 
 // ¿La memoria del jugador recuerda en esa casilla algo que tapa la vista?
-bool remembered_as_opaque( const avatar &you, const tripoint_abs_ms &p )
+// Si es así devuelve el id del mueble o terreno recordado y su categoría.
+bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &id,
+                      TILE_CATEGORY &category )
 {
     const memorized_tile &mt = you.get_memorized_tile( p );
-    const std::string &ter = mt.get_ter_id();
-    if( !ter.empty() ) {
-        const ter_str_id tid( ter );
-        if( tid.is_valid() && !tid->transparent ) {
-            return true;
-        }
-    }
     const std::string &dec = mt.get_dec_id();
     if( !dec.empty() ) {
         const furn_str_id fid( dec );
         if( fid.is_valid() && !fid->transparent ) {
+            id = dec;
+            category = TILE_CATEGORY::FURNITURE;
+            return true;
+        }
+    }
+    const std::string &ter = mt.get_ter_id();
+    if( !ter.empty() ) {
+        const ter_str_id tid( ter );
+        if( tid.is_valid() && !tid->transparent ) {
+            id = ter;
+            category = TILE_CATEGORY::TERRAIN;
             return true;
         }
     }
@@ -302,6 +339,9 @@ struct ray_hit {
     int side = 0; // 0 = cara este/oeste, 1 = cara norte/sur
     point cell;
     SDL_Color color{ 0, 0, 0, 255 };
+    const texture *tex = nullptr; // sprite del tileset para texturizar la pared (si hay)
+    double u = 0.0;               // columna de la textura, de 0 a 1
+    bool dim = false;             // poca luz
 };
 
 // Rellena una franja horizontal con un degradado en `bands` pasos.
@@ -466,6 +506,42 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // mantienen bajo el costo en el celular.
     const int col_w = std::max( 1, area.w / 320 );
 
+    // Texturas de pared del tileset. Se buscan una vez por tipo de pared y cuadro
+    // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
+    std::unordered_map<int, const texture *> wall_tex_cache;
+    std::unordered_map<std::string, const texture *> memory_tex_cache;
+    const auto seen_wall_texture = [&]( const tripoint_bub_ms &p ) -> const texture * {
+        if( here.has_furn( p ) ) {
+            const furn_id f = here.furn( p );
+            if( !f->transparent ) {
+                const int key = ( 1 << 24 ) + f.to_i();
+                auto it = wall_tex_cache.find( key );
+                if( it == wall_tex_cache.end() ) {
+                    it = wall_tex_cache.emplace( key, tiles.get_fp_wall_texture( f->id.str(),
+                                                 TILE_CATEGORY::FURNITURE ) ).first;
+                }
+                return it->second;
+            }
+        }
+        const ter_id t = here.ter( p );
+        if( t->transparent ) {
+            return nullptr; // parte de vehículo u otra cosa sin sprite de pared
+        }
+        auto it = wall_tex_cache.find( t.to_i() );
+        if( it == wall_tex_cache.end() ) {
+            it = wall_tex_cache.emplace( t.to_i(), tiles.get_fp_wall_texture( t->id.str(),
+                                         TILE_CATEGORY::TERRAIN ) ).first;
+        }
+        return it->second;
+    };
+    const auto memory_wall_texture = [&]( const std::string &id, TILE_CATEGORY category ) {
+        auto it = memory_tex_cache.find( id );
+        if( it == memory_tex_cache.end() ) {
+            it = memory_tex_cache.emplace( id, tiles.get_fp_wall_texture( id, category ) ).first;
+        }
+        return it->second;
+    };
+
     // Distancia de la pared en cada columna: sirve para tapar sprites que quedan detrás
     const int num_cols = ( area.w + col_w - 1 ) / col_w;
     std::vector<double> zbuf( num_cols, 1e30 );
@@ -535,6 +611,8 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     }
                     hit.kind = hit_kind::seen;
                     hit.color = c;
+                    hit.tex = seen_wall_texture( p );
+                    hit.dim = ll == lit_level::LOW;
                     hit.dist = dist;
                     hit.side = side;
                     hit.cell = point( map_x, map_y );
@@ -544,9 +622,12 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 // No se ve: solo se dibuja si el jugador la recuerda como pared.
                 // Si no la conoce, el rayo sigue (no revelamos nada nuevo).
                 const tripoint_abs_ms abs_p = here.get_abs( tripoint_bub_ms( map_x, map_y, z ) );
-                if( remembered_as_opaque( you, abs_p ) ) {
+                std::string mem_id;
+                TILE_CATEGORY mem_category = TILE_CATEGORY::NONE;
+                if( remembered_wall( you, abs_p, mem_id, mem_category ) ) {
                     hit.kind = hit_kind::memory;
                     hit.color = SDL_Color{ 70, 72, 85, 255 };
+                    hit.tex = memory_wall_texture( mem_id, mem_category );
                     hit.dist = dist;
                     hit.side = side;
                     hit.cell = point( map_x, map_y );
@@ -563,6 +644,16 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
 
         const double dist = std::max( hit.dist, 0.05 );
         zbuf[sx / col_w] = dist;
+
+        if( hit.tex != nullptr ) {
+            // Punto exacto de la cara de la pared donde pegó el rayo (0 a 1)
+            double wall_x = hit.side == 0 ? pos_y + hit.dist * ray_y : pos_x + hit.dist * ray_x;
+            wall_x -= std::floor( wall_x );
+            if( ( hit.side == 0 && ray_x > 0 ) || ( hit.side == 1 && ray_y < 0 ) ) {
+                wall_x = 1.0 - wall_x; // para que la textura no salga volteada
+            }
+            hit.u = wall_x;
+        }
         // Sombreado: cara norte/sur algo más oscura y atenuación por distancia
         double shade = hit.side == 1 ? 0.78 : 1.0;
         shade *= std::max( 0.18, 1.0 / ( 1.0 + dist * 0.12 ) );
@@ -577,12 +668,23 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         prev_cell = hit.cell;
         prev_side = hit.side;
 
-        const SDL_Color c = scale_color( hit.color, shade );
         const int line_h = static_cast<int>( area.h / dist );
         const int top = std::max( area.y, horizon - line_h / 2 );
         const int bottom = std::min( area.y + area.h, horizon + line_h / 2 );
         if( bottom > top ) {
-            geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top }, c );
+            if( hit.tex != nullptr ) {
+                // Pared texturizada: una franja del sprite estirada a la altura de la pared.
+                // El rectángulo no se recorta (lo hace el área de dibujo) para que la
+                // textura no se deforme cuando la pared es más alta que la pantalla.
+                const int tex_h = std::min( line_h, area.h * 8 );
+                const SDL_Rect dst{ area.x + sx, horizon - tex_h / 2, w, tex_h };
+                const double tex_shade = hit.dim ? shade * 0.6 : shade;
+                hit.tex->render_copy_strip( renderer, &dst, hit.u, 1,
+                                            static_cast<Uint8>( std::clamp( tex_shade * 255.0, 0.0, 255.0 ) ) );
+            } else {
+                geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top },
+                                scale_color( hit.color, shade ) );
+            }
         }
     }
 

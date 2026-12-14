@@ -8002,10 +8002,12 @@ look_around_result game::look_around(
 
     std::string action;
     input_context ctxt( "LOOK" );
-    ctxt.register_action( "fp_turn_left" );
-    ctxt.register_action( "fp_turn_right" );
-    ctxt.register_action( "fp_forward" );
-    ctxt.register_action( "fp_back" );
+    if( first_person::is_enabled() ) {
+        ctxt.register_action( "fp_turn_left" );
+        ctxt.register_action( "fp_turn_right" );
+        ctxt.register_action( "fp_forward" );
+        ctxt.register_action( "fp_back" );
+    }
     ctxt.set_iso( true );
     ctxt.register_directions();
     ctxt.register_action( "COORDINATE" );
