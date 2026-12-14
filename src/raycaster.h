@@ -39,15 +39,14 @@ bool handle_action( action_id &act );
 
 // Modo mirar/apuntar con la primera persona activada: convierte un movimiento del
 // cursor (arriba/abajo/izquierda/derecha del mapa) en uno relativo a hacia dónde
-// miraba la cámara al entrar en ese modo. "Arriba" mueve el cursor hacia adelante.
+// mira la cámara. "Arriba" mueve el cursor hacia adelante.
 // No hace nada si la primera persona está desactivada o no se está mirando/apuntando.
 void rotate_cursor_delta( tripoint_rel_ms &delta );
 
-// Z/z (zoom) con la primera persona activa: mueve la cámara una casilla hacia adelante
-// (direction = 1) o hacia atrás (direction = -1) sin mover al personaje.
-// Devuelve true si la primera persona está activa y la tecla quedó consumida;
-// false si no, para que el zoom normal del mapa funcione como siempre.
-bool dolly( int direction );
+// Acciones de la primera persona dentro de mirar y apuntar: H/L giran la cámara y K/J la
+// adelantan o retrasan, sin mover al personaje. Devuelve true si la acción era una de
+// ellas y la primera persona está activa (ya quedó resuelta).
+bool handle_cursor_action( const std::string &action );
 
 #if defined(TILES)
 // Lo que el juego pide marcar encima del mapa mientras se mira o se apunta

@@ -2830,9 +2830,8 @@ target_handler::trajectory target_ui::run()
                 toggle_snap_to_target();
             }
             shifting_view = !shifting_view;
-        } else if( ( action == "zoom_in" || action == "zoom_out" ) &&
-                   first_person::dolly( action == "zoom_in" ? 1 : -1 ) ) {
-            // primera persona: Z/z adelantan o retrasan la cámara (no cambian el zoom del mapa)
+        } else if( first_person::handle_cursor_action( action ) ) {
+            // primera persona: girar o desplazar la cámara; el jugador no se mueve
         } else if( action == "zoom_in" ) {
             g->zoom_in();
             g->mark_main_ui_adaptor_resize();
@@ -2983,6 +2982,10 @@ void target_ui::init_window_and_input()
     w_target = catacurses::newwin( height, width, point( TERMX - width, top ) );
 
     ctxt = input_context( "TARGET" );
+    ctxt.register_action( "fp_turn_left" );
+    ctxt.register_action( "fp_turn_right" );
+    ctxt.register_action( "fp_forward" );
+    ctxt.register_action( "fp_back" );
     ctxt.set_iso( true );
     ctxt.register_directions();
     ctxt.register_action( "COORDINATE" );

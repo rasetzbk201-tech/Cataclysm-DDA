@@ -8002,6 +8002,10 @@ look_around_result game::look_around(
 
     std::string action;
     input_context ctxt( "LOOK" );
+    ctxt.register_action( "fp_turn_left" );
+    ctxt.register_action( "fp_turn_right" );
+    ctxt.register_action( "fp_forward" );
+    ctxt.register_action( "fp_back" );
     ctxt.set_iso( true );
     ctxt.register_directions();
     ctxt.register_action( "COORDINATE" );
@@ -8258,9 +8262,8 @@ look_around_result game::look_around(
             result.peek_action = PA_BLIND_THROW;
         } else if( action == "throw_blind_wielded" ) {
             result.peek_action = PA_BLIND_THROW_WIELDED;
-        } else if( ( action == "zoom_in" || action == "zoom_out" ) &&
-                   first_person::dolly( action == "zoom_in" ? 1 : -1 ) ) {
-            // primera persona: Z/z adelantan o retrasan la cámara (no cambian el zoom del mapa)
+        } else if( first_person::handle_cursor_action( action ) ) {
+            // primera persona: girar o desplazar la cámara; el jugador no se mueve
         } else if( action == "zoom_in" ) {
             center.xy() = lp.xy();
             zoom_in();

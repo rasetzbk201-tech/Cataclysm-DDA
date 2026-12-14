@@ -50,13 +50,11 @@ bool enabled = false;
 int facing = 0; // 0 = norte, en sentido horario de a 45 grados
 
 // Mirar/apuntar: mientras hay un cursor en pantalla las flechas se interpretan
-// respecto a `cursor_basis` (la mirada al entrar en el modo) y la cámara gira
-// sola hacia el cursor, sin mover al jugador.
+// respecto a la mirada actual de la cámara.
 bool cursor_active = false;
-int cursor_basis = 0;
 
-// Z/z con la primera persona activa: casillas que la cámara se adelanta (+) o retrasa (-)
-// respecto de su posición base, siguiendo la dirección de la mirada.
+// En mirar/apuntar, K/J adelantan (+) o retrasan (-) la cámara esas casillas respecto de
+// su posición base, siguiendo la dirección de la mirada. El jugador no se mueve.
 int dolly_steps = 0;
 constexpr int max_dolly = 12;
 // Para devolver la cámara al jugador cuando éste cambia de casilla
@@ -92,8 +90,6 @@ void add_android_shortcuts()
 {
     // Al entrar en primera persona, deja a mano girar y avanzar/retroceder.
     // 'back' = false para que queden al frente de la barra.
-    add_best_key_for_action_to_quick_shortcuts( ACTION_ZOOM_OUT, "DEFAULTMODE", false );
-    add_best_key_for_action_to_quick_shortcuts( ACTION_ZOOM_IN, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_BACK, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_FORWARD, "DEFAULTMODE", false );
     add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_RIGHT, "DEFAULTMODE", false );
@@ -114,12 +110,22 @@ int get_facing()
     return facing;
 }
 
-bool dolly( int direction )
+bool handle_cursor_action( const std::string &action )
 {
-    if( !enabled ) {
+    if( !enabled || action.compare( 0, 3, "fp_" ) != 0 ) {
         return false;
     }
-    dolly_steps = std::clamp( dolly_steps + direction, -max_dolly, max_dolly );
+    if( action == "fp_turn_left" ) {
+        facing = ( facing + 7 ) % 8;
+    } else if( action == "fp_turn_right" ) {
+        facing = ( facing + 1 ) % 8;
+    } else if( action == "fp_forward" ) {
+        dolly_steps = std::min( dolly_steps + 1, max_dolly );
+    } else if( action == "fp_back" ) {
+        dolly_steps = std::max( dolly_steps - 1, -max_dolly );
+    } else {
+        return false;
+    }
     request_redraw();
     return true;
 }
@@ -134,7 +140,7 @@ void rotate_cursor_delta( tripoint_rel_ms &delta )
     const int mag = std::max( std::abs( delta.x() ), std::abs( delta.y() ) );
     for( int i = 0; i < 8; i++ ) {
         if( facing_delta[i].x == sx && facing_delta[i].y == sy ) {
-            const point &rotated = facing_delta[( i + cursor_basis ) % 8];
+            const point &rotated = facing_delta[( i + facing ) % 8];
             delta.x() = rotated.x * mag;
             delta.y() = rotated.y * mag;
             return;
@@ -186,12 +192,6 @@ bool handle_action( action_id &act )
             act = get_movement_action_from_delta( tripoint_rel_ms( d.x, d.y, 0 ), iso_rotate::yes );
             return false;
         }
-
-        case ACTION_ZOOM_IN:
-        case ACTION_ZOOM_OUT:
-            // Con la primera persona activa, Z/z mueven la cámara en vez de cambiar el
-            // zoom del mapa. Si está desactivada, el zoom normal sigue funcionando.
-            return dolly( act == ACTION_ZOOM_IN ? 1 : -1 );
 
         default:
             return false;
@@ -379,7 +379,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     last_player_pos_valid = true;
 
     // ---- Mirar / apuntar ----
-    // Al entrar se guarda la mirada: las flechas serán relativas a ella.
+    const bool aiming = !overlay.line.empty();
     if( overlay.cursors.empty() ) {
         if( cursor_active ) {
             dolly_steps = 0; // al salir del modo la cámara vuelve a su sitio
@@ -387,27 +387,22 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         cursor_active = false;
     } else if( !cursor_active ) {
         cursor_active = true;
-        cursor_basis = facing;
         dolly_steps = 0;
+#if defined(__ANDROID__)
+        // Girar y desplazar la cámara también desde los botones de acceso rápido
+        const std::string category = aiming ? "TARGET" : "LOOK";
+        add_best_key_for_action_to_quick_shortcuts( ACTION_FP_BACK, category, false );
+        add_best_key_for_action_to_quick_shortcuts( ACTION_FP_FORWARD, category, false );
+        add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_RIGHT, category, false );
+        add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_LEFT, category, false );
+#endif
     }
-    const bool aiming = !overlay.line.empty();
     const bool looking = cursor_active && !aiming;
-    if( aiming ) {
-        // Apuntar: la cámara se queda en el jugador y gira hacia el objetivo
-        const tripoint_bub_ms &cur = overlay.cursors.back();
-        const int cdx = cur.x() - player_pos.x();
-        const int cdy = cur.y() - player_pos.y();
-        if( cur.z() == z && ( cdx != 0 || cdy != 0 ) ) {
-            // 0 = norte, creciendo en sentido horario; se redondea a múltiplos de 45 grados
-            const double angle = std::atan2( static_cast<double>( cdx ), static_cast<double>( -cdy ) );
-            const int octant = static_cast<int>( std::lround( angle / 0.7853981633974483 ) );
-            facing = ( ( octant % 8 ) + 8 ) % 8;
-        }
-    }
 
     // ---- Posición de la cámara ----
     // Mirar: la cámara se mueve con el cursor, como si el personaje caminara hasta allí
-    // (el personaje no se mueve). Z/z la adelantan o retrasan por casillas libres.
+    // (el personaje no se mueve). Apuntar: la cámara parte del jugador. En ambos modos
+    // K/J la adelantan o retrasan por casillas libres y H/L giran la mirada.
     tripoint_bub_ms cam_pos = player_pos;
     if( looking ) {
         const tripoint_bub_ms &cur = overlay.cursors.back();
