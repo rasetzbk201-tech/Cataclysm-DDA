@@ -344,6 +344,21 @@ struct ray_hit {
     bool dim = false;             // poca luz
 };
 
+// Aspecto de las casillas por las que se ve (ventanas, rejas, puertas abiertas): se
+// dibujan como una lámina con la textura del tileset y el rayo sigue detrás de ellas.
+struct glass_style {
+    const texture *tex = nullptr; // nullptr = esa casilla no se dibuja
+    double height = 1.0;          // 1.0 = alto de una pared
+    Uint8 alpha = 255;
+};
+
+struct glass_hit {
+    double dist = 0.0;
+    int side = 0;
+    double u = 0.0;
+    const glass_style *style = nullptr;
+};
+
 // Rellena una franja horizontal con un degradado en `bands` pasos.
 void draw_gradient( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
                     int x, int y, int w, int h, const SDL_Color &from, const SDL_Color &to,
@@ -542,6 +557,57 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         return it->second;
     };
 
+    // Casillas "de cristal": ventanas, puertas abiertas y rejas o vallas
+    std::unordered_map<int, glass_style> glass_cache;
+    const auto glass_style_for = [&]( const tripoint_bub_ms &p ) -> const glass_style & {
+        const ter_id t = here.ter( p );
+        auto it = glass_cache.find( t.to_i() );
+        if( it == glass_cache.end() ) {
+            glass_style gs;
+            if( t->transparent ) {
+                const bool window = t->has_flag( ter_furn_flag::TFLAG_WINDOW );
+                const bool door = t->has_flag( ter_furn_flag::TFLAG_DOOR );
+                const bool thin = t->has_flag( ter_furn_flag::TFLAG_THIN_OBSTACLE );
+                if( window || door || thin ) {
+                    gs.tex = tiles.get_fp_wall_texture( t->id.str(), TILE_CATEGORY::TERRAIN );
+                    gs.height = ( thin && !window && !door ) ? 0.5 : 1.0;
+                    // El vidrio y las puertas abiertas se ven semitransparentes
+                    gs.alpha = window ? 150 : ( door ? 130 : 255 );
+                }
+            }
+            it = glass_cache.emplace( t.to_i(), gs ).first;
+        }
+        return it->second;
+    };
+    // Punto de la cara de una casilla donde pegó el rayo (0 a 1), para la textura
+    const auto texture_u = [&]( double hit_dist, int hit_side, double rx, double ry ) {
+        double wall_x = hit_side == 0 ? pos_y + hit_dist * ry : pos_x + hit_dist * rx;
+        wall_x -= std::floor( wall_x );
+        if( ( hit_side == 0 && rx > 0 ) || ( hit_side == 1 && ry < 0 ) ) {
+            wall_x = 1.0 - wall_x; // para que la textura no salga volteada
+        }
+        return wall_x;
+    };
+    std::vector<glass_hit> glass; // por columna, de cerca a lejos
+    // Dibuja las láminas de la columna, de lejos a cerca, encima de lo ya dibujado
+    const auto draw_glass = [&]( int sx, int w ) {
+        for( auto it = glass.rbegin(); it != glass.rend(); ++it ) {
+            const double d = std::max( it->dist, 0.05 );
+            const double line_h = area.h / d;
+            const int height = static_cast<int>( line_h * it->style->height );
+            if( height < 1 ) {
+                continue;
+            }
+            const int tex_h = std::min( height, area.h * 8 );
+            const int bottom = horizon + static_cast<int>( line_h / 2 );
+            const SDL_Rect dst{ area.x + sx, bottom - tex_h, w, tex_h };
+            const double shade = ( it->side == 1 ? 0.78 : 1.0 ) * std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) );
+            it->style->tex->render_copy_strip( renderer, &dst, it->u, 1,
+                                               static_cast<Uint8>( std::clamp( shade * 255.0, 0.0, 255.0 ) ),
+                                               it->style->alpha );
+        }
+    };
+
     // Distancia de la pared en cada columna: sirve para tapar sprites que quedan detrás
     const int num_cols = ( area.w + col_w - 1 ) / col_w;
     std::vector<double> zbuf( num_cols, 1e30 );
@@ -579,6 +645,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
 
         ray_hit hit;
+        glass.clear();
         for( int i = 0; i < max_steps; i++ ) {
             int side = 0;
             if( side_x < side_y ) {
@@ -617,6 +684,17 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     hit.side = side;
                     hit.cell = point( map_x, map_y );
                     break;
+                } else {
+                    // Se ve a través de la casilla: ¿es una ventana, reja o puerta abierta?
+                    const glass_style &gs = glass_style_for( tripoint_bub_ms( map_x, map_y, z ) );
+                    if( gs.tex != nullptr ) {
+                        glass_hit g;
+                        g.dist = dist;
+                        g.side = side;
+                        g.u = texture_u( dist, side, ray_x, ray_y );
+                        g.style = &gs;
+                        glass.push_back( g );
+                    }
                 }
             } else {
                 // No se ve: solo se dibuja si el jugador la recuerda como pared.
@@ -639,6 +717,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         if( hit.kind == hit_kind::none ) {
             prev_cell = point( -1, -1 );
             prev_side = -1;
+            draw_glass( sx, w );
             continue;
         }
 
@@ -647,12 +726,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
 
         if( hit.tex != nullptr ) {
             // Punto exacto de la cara de la pared donde pegó el rayo (0 a 1)
-            double wall_x = hit.side == 0 ? pos_y + hit.dist * ray_y : pos_x + hit.dist * ray_x;
-            wall_x -= std::floor( wall_x );
-            if( ( hit.side == 0 && ray_x > 0 ) || ( hit.side == 1 && ray_y < 0 ) ) {
-                wall_x = 1.0 - wall_x; // para que la textura no salga volteada
-            }
-            hit.u = wall_x;
+            hit.u = texture_u( hit.dist, hit.side, ray_x, ray_y );
         }
         // Sombreado: cara norte/sur algo más oscura y atenuación por distancia
         double shade = hit.side == 1 ? 0.78 : 1.0;
@@ -686,6 +760,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                                 scale_color( hit.color, shade ) );
             }
         }
+        draw_glass( sx, w );
     }
 
     // Franjas de pantalla donde algo a distancia `depth` no queda tapado por una pared
@@ -772,6 +847,22 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     continue;
                 }
                 const tripoint_bub_ms p( cx, cy, z );
+                // Muebles que no tapan la vista (mesas, sillas, sofás...): se dibujan con su
+                // sprite; los bajos (que se pueden atravesar) la mitad de alto que los obstáculos.
+                if( here.has_furn( p ) ) {
+                    const furn_id f = here.furn( p );
+                    if( f->transparent && !f->has_flag( ter_furn_flag::TFLAG_FLAT ) ) {
+                        billboard fb;
+                        fb.id = f->id.str();
+                        fb.category = TILE_CATEGORY::FURNITURE;
+                        fb.depth = depth;
+                        fb.cam = cam;
+                        fb.ll = ll;
+                        fb.height_scale = here.impassable( p ) ? 0.75 : 0.45;
+                        boards.push_back( std::move( fb ) );
+                    }
+                }
+
                 billboard b;
                 b.depth = depth;
                 b.cam = cam;
@@ -807,12 +898,13 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             }
         }
 
-        // De lejos a cerca, y como mucho 80 sprites por cuadro
-        std::sort( boards.begin(), boards.end(), []( const billboard & a, const billboard & b ) {
+        // De lejos a cerca (a igual distancia, primero el mueble y encima lo que hay sobre él),
+        // y como mucho 120 sprites por cuadro
+        std::stable_sort( boards.begin(), boards.end(), []( const billboard & a, const billboard & b ) {
             return a.depth > b.depth;
         } );
-        if( boards.size() > 80 ) {
-            boards.erase( boards.begin(), boards.end() - 80 );
+        if( boards.size() > 120 ) {
+            boards.erase( boards.begin(), boards.end() - 120 );
         }
 
         for( const billboard &b : boards ) {

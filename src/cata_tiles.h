@@ -138,10 +138,12 @@ class texture
         texture() = default;
 
         /// Dibuja solo una franja vertical del sprite (columna de píxeles `u` entre 0 y 1,
-        /// de `strip_w` píxeles de ancho) estirada hasta `dstrect`, oscurecida con `shade`.
-        /// Lo usa la vista en primera persona para texturizar las paredes.
+        /// de `strip_w` píxeles de ancho) estirada hasta `dstrect`, oscurecida con `shade` y con
+        /// opacidad `alpha` (255 = opaco). Lo usa la vista en primera persona para texturizar
+        /// paredes, ventanas y puertas.
         int render_copy_strip( const SDL_Renderer_Ptr &renderer, const SDL_Rect *const dstrect,
-                               const double u, const int strip_w, const Uint8 shade ) const {
+                               const double u, const int strip_w, const Uint8 shade,
+                               const Uint8 alpha = 255 ) const {
             if( srcrect.w <= 0 || srcrect.h <= 0 ) {
                 return -1;
             }
@@ -151,9 +153,11 @@ class texture
             strip.x = srcrect.x + sx;
             strip.w = sw;
             SDL_SetTextureColorMod( sdl_texture_ptr.get(), shade, shade, shade );
+            SDL_SetTextureAlphaMod( sdl_texture_ptr.get(), alpha );
             const int ret = SDL_RenderCopyEx( renderer.get(), sdl_texture_ptr.get(), &strip, dstrect, 0,
                                               nullptr, SDL_FLIP_NONE );
             SDL_SetTextureColorMod( sdl_texture_ptr.get(), 255, 255, 255 );
+            SDL_SetTextureAlphaMod( sdl_texture_ptr.get(), 255 );
             return ret;
         }
 
