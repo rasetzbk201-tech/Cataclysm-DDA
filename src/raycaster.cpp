@@ -28,6 +28,9 @@
 #include "point.h"
 #include "string_formatter.h"
 #include "type_id.h"
+#include "veh_type.h"
+#include "vehicle.h"
+#include "vpart_position.h"
 
 #if defined(TILES)
 #include "cata_tiles.h"
@@ -327,6 +330,23 @@ bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &
     return false;
 }
 
+// Parte de vehículo que se ve en una casilla: id del sprite ("vp_...") y su variante.
+bool vehicle_part_sprite( const map &here, const tripoint_bub_ms &p, std::string &id,
+                          std::string &variant )
+{
+    const optional_vpart_position ovp = here.veh_at( p );
+    if( !ovp ) {
+        return false;
+    }
+    const vpart_display vd = ovp->vehicle().get_display_of_tile( ovp->mount_pos() );
+    if( vd.id.is_null() ) {
+        return false;
+    }
+    id = "vp_" + vd.id.str();
+    variant = vd.variant.id;
+    return true;
+}
+
 enum class hit_kind : int {
     none,
     seen,
@@ -525,6 +545,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
     std::unordered_map<int, const texture *> wall_tex_cache;
     std::unordered_map<std::string, const texture *> memory_tex_cache;
+    std::unordered_map<std::string, const texture *> veh_tex_cache;
     const auto seen_wall_texture = [&]( const tripoint_bub_ms &p ) -> const texture * {
         if( here.has_furn( p ) ) {
             const furn_id f = here.furn( p );
@@ -540,7 +561,19 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
         const ter_id t = here.ter( p );
         if( t->transparent ) {
-            return nullptr; // parte de vehículo u otra cosa sin sprite de pared
+            // Lo opaco que no es mueble ni terreno: partes de vehículo (puertas, paneles...)
+            std::string vid;
+            std::string vvar;
+            if( !vehicle_part_sprite( here, p, vid, vvar ) ) {
+                return nullptr;
+            }
+            const std::string key = vid + "|" + vvar;
+            auto vit = veh_tex_cache.find( key );
+            if( vit == veh_tex_cache.end() ) {
+                vit = veh_tex_cache.emplace( key, tiles.get_fp_wall_texture( vid,
+                                             TILE_CATEGORY::VEHICLE_PART, vvar ) ).first;
+            }
+            return vit->second;
         }
         auto it = wall_tex_cache.find( t.to_i() );
         if( it == wall_tex_cache.end() ) {
@@ -568,11 +601,34 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 const bool window = t->has_flag( ter_furn_flag::TFLAG_WINDOW );
                 const bool door = t->has_flag( ter_furn_flag::TFLAG_DOOR );
                 const bool thin = t->has_flag( ter_furn_flag::TFLAG_THIN_OBSTACLE );
-                if( window || door || thin ) {
-                    gs.tex = tiles.get_fp_wall_texture( t->id.str(), TILE_CATEGORY::TERRAIN );
-                    gs.height = ( thin && !window && !door ) ? 0.5 : 1.0;
-                    // El vidrio y las puertas abiertas se ven semitransparentes
-                    gs.alpha = window ? 150 : ( door ? 130 : 255 );
+                const bool wall = t->has_flag( ter_furn_flag::TFLAG_WALL );
+                const bool climbable = t->has_flag( ter_furn_flag::TFLAG_CLIMBABLE );
+                // Transparente pero que no se puede atravesar: puertas dañadas, surtidores,
+                // máquinas, mallas... (los suelos y el agua sí se pueden pisar)
+                const bool solid_object = t->movecost == 0 && !t->has_flag( ter_furn_flag::TFLAG_FLAT );
+                if( window || door || thin || solid_object ) {
+                    const std::string tid = t->id.str();
+                    gs.tex = tiles.get_fp_wall_texture( tid, TILE_CATEGORY::TERRAIN );
+                    if( window || door || wall ) {
+                        gs.height = 1.0;
+                    } else if( thin || climbable ) {
+                        gs.height = 0.5; // vallas y barandillas
+                    } else if( tid.find( "door" ) != std::string::npos ) {
+                        gs.height = 1.0; // puerta dañada
+                    } else {
+                        gs.height = 0.8; // máquinas, surtidores...
+                    }
+                    // El vidrio y las puertas abiertas se ven semitransparentes; la puerta
+                    // dañada deja ver un poco a través
+                    if( window ) {
+                        gs.alpha = 150;
+                    } else if( door ) {
+                        gs.alpha = 130;
+                    } else if( tid.find( "door" ) != std::string::npos ) {
+                        gs.alpha = 190;
+                    } else {
+                        gs.alpha = 255;
+                    }
                 }
             }
             it = glass_cache.emplace( t.to_i(), gs ).first;
@@ -812,6 +868,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     {
         struct billboard {
             std::string id;
+            std::string variant;    // variante del sprite (partes de vehículo)
             TILE_CATEGORY category = TILE_CATEGORY::NONE;
             double depth = 0.0;     // distancia en la dirección de la mirada
             double cam = 0.0;       // posición horizontal en pantalla: -1 (izq.) a 1 (der.)
@@ -860,6 +917,23 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         fb.ll = ll;
                         fb.height_scale = here.impassable( p ) ? 0.75 : 0.45;
                         boards.push_back( std::move( fb ) );
+                    }
+                }
+
+                // Partes de vehículo que no tapan la vista (marcos, ruedas, asientos...)
+                if( ch.transparent_cache_wo_fields[cx][cy] ) {
+                    std::string vid;
+                    std::string vvar;
+                    if( vehicle_part_sprite( here, p, vid, vvar ) ) {
+                        billboard vb;
+                        vb.id = vid;
+                        vb.variant = vvar;
+                        vb.category = TILE_CATEGORY::VEHICLE_PART;
+                        vb.depth = depth;
+                        vb.cam = cam;
+                        vb.ll = ll;
+                        vb.height_scale = here.impassable( p ) ? 0.7 : 0.35;
+                        boards.push_back( std::move( vb ) );
                     }
                 }
 
@@ -927,7 +1001,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 shade *= 0.6;
             }
             tiles.draw_fp_sprite( b.id, b.category, center_x, bottom, height,
-                                  static_cast<int>( 255 * shade ), clips );
+                                  static_cast<int>( 255 * shade ), clips, b.variant );
         }
         // draw_fp_sprite deja el recorte de la última franja: se restaura el del área
         SDL_RenderSetClipRect( renderer.get(), &area );

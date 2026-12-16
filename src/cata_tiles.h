@@ -491,13 +491,15 @@ class cata_tiles
         /// Vista en primera persona: textura que se usa para pintar una pared de `id`
         /// (terreno o mueble). Prefiere el tramo recto ("_edge") o el centro ("_center")
         /// del multitile. Devuelve nullptr si el tileset no tiene sprite para ese id.
-        const texture *get_fp_wall_texture( const std::string &id, TILE_CATEGORY category );
+        const texture *get_fp_wall_texture( const std::string &id, TILE_CATEGORY category,
+                                            const std::string &variant = "" );
         /// Vista en primera persona: dibuja el sprite de `id` escalado a `height` píxeles de alto,
         /// centrado en `center_x` y apoyado en `bottom_y`. Se dibuja una vez por cada
         /// rectángulo de `clips` (las franjas de pantalla donde no hay una pared delante).
         /// Devuelve false si el tileset no tiene sprite para ese id.
         bool draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x, int bottom_y,
-                             int height, int shade, const std::vector<SDL_Rect> &clips );
+                             int height, int shade, const std::vector<SDL_Rect> &clips,
+                             const std::string &variant = "" );
         void draw_om( const point &dest, const tripoint_abs_omt &center_abs_omt, bool blink );
 
         /** Minimap functionality */

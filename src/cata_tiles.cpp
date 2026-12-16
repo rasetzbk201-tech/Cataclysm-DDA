@@ -2995,9 +2995,10 @@ bool cata_tiles::draw_from_id_string_internal( const std::string &id, TILE_CATEG
     return true;
 }
 
-const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATEGORY category )
+const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATEGORY category,
+        const std::string &variant )
 {
-    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, "" );
+    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, variant );
     if( !res ) {
         return nullptr;
     }
@@ -3020,12 +3021,13 @@ const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATE
 }
 
 bool cata_tiles::draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x,
-                                 int bottom_y, int height, int shade, const std::vector<SDL_Rect> &clips )
+                                 int bottom_y, int height, int shade, const std::vector<SDL_Rect> &clips,
+                                 const std::string &variant )
 {
     if( height <= 0 || clips.empty() ) {
         return false;
     }
-    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, "" );
+    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, variant );
     if( !res ) {
         return false;
     }
