@@ -161,6 +161,29 @@ class texture
             return ret;
         }
 
+        /// Dibuja triángulos con este sprite (SDL_RenderGeometry). En cada vértice,
+        /// `tex_coord` va de 0 a 1 DENTRO del sprite (no del atlas) y `color` oscurece.
+        /// Lo usa la vista en primera persona para el suelo y el techo con perspectiva.
+        int render_geometry( const SDL_Renderer_Ptr &renderer, std::vector<SDL_Vertex> &vertices,
+                             const std::vector<int> &indices ) const {
+            int tex_w = 0;
+            int tex_h = 0;
+            if( srcrect.w <= 0 || srcrect.h <= 0 || vertices.empty() || indices.empty() ||
+                SDL_QueryTexture( sdl_texture_ptr.get(), nullptr, nullptr, &tex_w, &tex_h ) != 0 ||
+                tex_w <= 0 || tex_h <= 0 ) {
+                return -1;
+            }
+            // Medio píxel hacia adentro para no mezclar con los sprites vecinos del atlas
+            const float inset = 0.5f;
+            for( SDL_Vertex &v : vertices ) {
+                v.tex_coord.x = ( srcrect.x + inset + v.tex_coord.x * ( srcrect.w - 2 * inset ) ) / tex_w;
+                v.tex_coord.y = ( srcrect.y + inset + v.tex_coord.y * ( srcrect.h - 2 * inset ) ) / tex_h;
+            }
+            return SDL_RenderGeometry( renderer.get(), sdl_texture_ptr.get(), vertices.data(),
+                                       static_cast<int>( vertices.size() ), indices.data(),
+                                       static_cast<int>( indices.size() ) );
+        }
+
         /// Igual que render_copy_ex (sin rotación ni volteo) pero oscurece el sprite:
         /// shade 255 = sin cambio, 0 = negro. Lo usa la vista en primera persona.
         int render_copy_shaded( const SDL_Renderer_Ptr &renderer, const SDL_Rect *const dstrect,
@@ -488,6 +511,9 @@ class cata_tiles
         void draw( const point &dest, const tripoint_bub_ms &center, int width, int height,
                    std::multimap<point, formatted_text> &overlay_strings,
                    color_block_overlay_container &color_blocks );
+        /// Vista en primera persona: textura para el suelo de `id` (terreno). Prefiere la pieza
+        /// central ("_center") del multitile y, si no hay sprite delantero, el de fondo.
+        const texture *get_fp_floor_texture( const std::string &id, TILE_CATEGORY category );
         /// Vista en primera persona: textura que se usa para pintar una pared de `id`
         /// (terreno o mueble). Prefiere el tramo recto ("_edge") o el centro ("_center")
         /// del multitile. Devuelve nullptr si el tileset no tiene sprite para ese id.

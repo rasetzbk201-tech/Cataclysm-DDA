@@ -2995,6 +2995,29 @@ bool cata_tiles::draw_from_id_string_internal( const std::string &id, TILE_CATEG
     return true;
 }
 
+const texture *cata_tiles::get_fp_floor_texture( const std::string &id, TILE_CATEGORY category )
+{
+    std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, "" );
+    if( !res ) {
+        return nullptr;
+    }
+    const tile_type *tt = &res->tile();
+    if( tt->multitile ) {
+        const tile_type *sub = tileset_ptr->find_tile_type( res->id() + "_center" );
+        if( sub ) {
+            tt = sub;
+        }
+    }
+    const std::vector<int> *picked = tt->fg.pick( 0 );
+    if( !picked || picked->empty() ) {
+        picked = tt->bg.pick( 0 );
+    }
+    if( !picked || picked->empty() ) {
+        return nullptr;
+    }
+    return tileset_ptr->get_tile( ( *picked )[0] );
+}
+
 const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATEGORY category,
         const std::string &variant )
 {

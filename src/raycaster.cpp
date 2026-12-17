@@ -361,7 +361,8 @@ struct ray_hit {
     SDL_Color color{ 0, 0, 0, 255 };
     const texture *tex = nullptr; // sprite del tileset para texturizar la pared (si hay)
     double u = 0.0;               // columna de la textura, de 0 a 1
-    bool dim = false;             // poca luz
+    bool dim = false;             // poca luz (se ve en gris)
+    double light = 1.0;           // iluminación de la casilla (0.3 a 1)
 };
 
 // Aspecto de las casillas por las que se ve (ventanas, rejas, puertas abiertas): se
@@ -376,8 +377,40 @@ struct glass_hit {
     double dist = 0.0;
     int side = 0;
     double u = 0.0;
+    double light = 1.0;
     const glass_style *style = nullptr;
 };
+
+// Vértice del suelo o techo en coordenadas de cámara:
+// a = distancia en la dirección de la mirada, b = desvío lateral (en unidades del plano
+// de cámara, de modo que la columna de pantalla es b / a), (u, v) = punto del sprite (0 a 1).
+struct proj_vertex {
+    double a = 0.0;
+    double b = 0.0;
+    double u = 0.0;
+    double v = 0.0;
+};
+
+// Recorta un polígono para quedarse con la parte a >= near_a (lo que está delante de la cámara)
+void clip_near( const std::vector<proj_vertex> &in, std::vector<proj_vertex> &out, double near_a )
+{
+    out.clear();
+    const size_t n = in.size();
+    for( size_t i = 0; i < n; i++ ) {
+        const proj_vertex &cur = in[i];
+        const proj_vertex &nxt = in[( i + 1 ) % n];
+        const bool cur_in = cur.a >= near_a;
+        const bool nxt_in = nxt.a >= near_a;
+        if( cur_in ) {
+            out.push_back( cur );
+        }
+        if( cur_in != nxt_in ) {
+            const double t = ( near_a - cur.a ) / ( nxt.a - cur.a );
+            out.push_back( proj_vertex{ near_a, cur.b + ( nxt.b - cur.b ) * t,
+                                        cur.u + ( nxt.u - cur.u ) * t, cur.v + ( nxt.v - cur.v ) * t } );
+        }
+    }
+}
 
 // Rellena una franja horizontal con un degradado en `bands` pasos.
 void draw_gradient( const SDL_Renderer_Ptr &renderer, const GeometryRenderer_Ptr &geometry,
@@ -505,6 +538,14 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     const tripoint_bub_ms pos = cam_pos; // a partir de aquí `pos` es la cámara
     const bool displaced = pos.x() != player_pos.x() || pos.y() != player_pos.y();
 
+    // Iluminación real de una casilla, tomada del mapa de luz del juego: de 0.3 (apenas la
+    // luz ambiente mínima) a 1.0 (a plena luz o con una fuente de luz fuerte).
+    const auto light_at = [&]( int cx, int cy ) {
+        const double lm = ch.lm[cx][cy].max();
+        return std::clamp( 0.3 + 0.7 * ( lm - LIGHT_AMBIENT_LOW ) /
+                           ( LIGHT_AMBIENT_LIT - LIGHT_AMBIENT_LOW ), 0.3, 1.0 );
+    };
+
     // ---- Fondo: techo (o cielo) y suelo ----
     const bool outside = ch.outside_cache[pos.x()][pos.y()];
     const bool low_light = ch.visibility_cache[pos.x()][pos.y()] == lit_level::LOW;
@@ -540,6 +581,129 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // Ancho de cada columna en píxeles: ~320 rayos por cuadro alcanzan y
     // mantienen bajo el costo en el celular.
     const int col_w = std::max( 1, area.w / 320 );
+
+    // ---- Suelo y techo con textura ----
+    // Cada casilla vista (o recordada) se proyecta con perspectiva y se rellena con el sprite
+    // de su terreno: el suelo abajo y, si la casilla está bajo techo, el mismo sprite más
+    // oscuro arriba. Solo se dibujan casillas que el jugador ve o recuerda.
+    {
+        const double det = dir_x * plane_y - plane_x * dir_y;
+        const double half_h = area.h / 2.0;
+        constexpr double near_a = 0.25;
+        constexpr int floor_range = 18;
+        std::unordered_map<int, const texture *> floor_tex_cache;
+        std::unordered_map<std::string, const texture *> floor_mem_cache;
+        std::vector<SDL_Vertex> verts;
+        std::vector<int> indices;
+        std::vector<proj_vertex> poly;
+        std::vector<proj_vertex> clipped;
+
+        for( int dy = -floor_range; dy <= floor_range; dy++ ) {
+            for( int dx = -floor_range; dx <= floor_range; dx++ ) {
+                const int cx = pos.x() + dx;
+                const int cy = pos.y() + dy;
+                if( cx < 0 || cy < 0 || cx >= MAPSIZE_X || cy >= MAPSIZE_Y ) {
+                    continue;
+                }
+                // Centro de la casilla en coordenadas de cámara, para descartar las que no se ven
+                const double center_a = ( dx * plane_y - plane_x * dy ) / det;
+                const double center_b = ( dir_x * dy - dir_y * dx ) / det;
+                if( center_a < -0.6 || center_a > floor_range ||
+                    ( center_a > 0.5 && std::abs( center_b ) - 1.2 > center_a ) ) {
+                    continue;
+                }
+
+                const tripoint_bub_ms p( cx, cy, z );
+                const texture *tex = nullptr;
+                double light = 1.0;
+                if( is_seen( ch.visibility_cache[cx][cy] ) ) {
+                    if( !ch.transparent_cache_wo_fields[cx][cy] ) {
+                        continue; // bajo una pared o un mueble opaco
+                    }
+                    const ter_id t = here.ter( p );
+                    auto it = floor_tex_cache.find( t.to_i() );
+                    if( it == floor_tex_cache.end() ) {
+                        it = floor_tex_cache.emplace( t.to_i(), tiles.get_fp_floor_texture( t->id.str(),
+                                                      TILE_CATEGORY::TERRAIN ) ).first;
+                    }
+                    tex = it->second;
+                    light = light_at( cx, cy );
+                } else {
+                    // No se ve ahora: solo si el jugador recuerda un terreno por el que se ve
+                    const memorized_tile &mt = you.get_memorized_tile( here.get_abs( p ) );
+                    const std::string &ter = mt.get_ter_id();
+                    if( ter.empty() ) {
+                        continue;
+                    }
+                    auto it = floor_mem_cache.find( ter );
+                    if( it == floor_mem_cache.end() ) {
+                        const ter_str_id tid( ter );
+                        const texture *found = nullptr;
+                        if( tid.is_valid() && tid->transparent ) {
+                            found = tiles.get_fp_floor_texture( ter, TILE_CATEGORY::TERRAIN );
+                        }
+                        it = floor_mem_cache.emplace( ter, found ).first;
+                    }
+                    tex = it->second;
+                    light = 0.35;
+                }
+                if( tex == nullptr ) {
+                    continue;
+                }
+
+                const bool has_roof = !ch.outside_cache[cx][cy];
+                // Más subdivisiones cerca de la cámara para que la textura no se deforme
+                const int n = center_a < 4.0 ? 6 : center_a < 9.0 ? 3 : center_a < 15.0 ? 2 : 1;
+                for( int pass = 0; pass < ( has_roof ? 2 : 1 ); pass++ ) {
+                    const bool ceiling = pass == 1;
+                    verts.clear();
+                    indices.clear();
+                    for( int i = 0; i < n; i++ ) {
+                        for( int j = 0; j < n; j++ ) {
+                            const double ss[4] = { static_cast<double>( i ) / n, ( i + 1.0 ) / n,
+                                                   ( i + 1.0 ) / n, static_cast<double>( i ) / n };
+                            const double tt[4] = { static_cast<double>( j ) / n, static_cast<double>( j ) / n,
+                                                   ( j + 1.0 ) / n, ( j + 1.0 ) / n };
+                            poly.clear();
+                            for( int k = 0; k < 4; k++ ) {
+                                // La casilla ocupa de dx - 0.5 a dx + 0.5 respecto de la cámara
+                                const double xr = dx - 0.5 + ss[k];
+                                const double yr = dy - 0.5 + tt[k];
+                                poly.push_back( proj_vertex{ ( xr * plane_y - plane_x * yr ) / det,
+                                                             ( dir_x * yr - dir_y * xr ) / det, ss[k], tt[k] } );
+                            }
+                            clip_near( poly, clipped, near_a );
+                            if( clipped.size() < 3 ) {
+                                continue;
+                            }
+                            const int base = static_cast<int>( verts.size() );
+                            for( const proj_vertex &pv : clipped ) {
+                                SDL_Vertex v;
+                                v.position.x = static_cast<float>( area.x + ( pv.b / pv.a + 1.0 ) * 0.5 * area.w );
+                                const double offset = half_h / pv.a;
+                                v.position.y = static_cast<float>( ceiling ? horizon - offset : horizon + offset );
+                                const double fog = std::max( 0.18, 1.0 / ( 1.0 + pv.a * 0.12 ) );
+                                const double sh = std::clamp( light * fog * ( ceiling ? 0.45 : 1.0 ), 0.0, 1.0 );
+                                const Uint8 c8 = static_cast<Uint8>( sh * 255.0 );
+                                v.color = SDL_Color{ c8, c8, c8, 255 };
+                                v.tex_coord.x = static_cast<float>( pv.u );
+                                v.tex_coord.y = static_cast<float>( pv.v );
+                                verts.push_back( v );
+                            }
+                            for( size_t k = 1; k + 1 < clipped.size(); k++ ) {
+                                indices.push_back( base );
+                                indices.push_back( base + static_cast<int>( k ) );
+                                indices.push_back( base + static_cast<int>( k ) + 1 );
+                            }
+                        }
+                    }
+                    if( !verts.empty() ) {
+                        tex->render_geometry( renderer, verts, indices );
+                    }
+                }
+            }
+        }
+    }
 
     // Texturas de pared del tileset. Se buscan una vez por tipo de pared y cuadro
     // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
@@ -657,7 +821,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             const int tex_h = std::min( height, area.h * 8 );
             const int bottom = horizon + static_cast<int>( line_h / 2 );
             const SDL_Rect dst{ area.x + sx, bottom - tex_h, w, tex_h };
-            const double shade = ( it->side == 1 ? 0.78 : 1.0 ) * std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) );
+            const double shade = ( it->side == 1 ? 0.78 : 1.0 ) * std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) ) * it->light;
             it->style->tex->render_copy_strip( renderer, &dst, it->u, 1,
                                                static_cast<Uint8>( std::clamp( shade * 255.0, 0.0, 255.0 ) ),
                                                it->style->alpha );
@@ -730,12 +894,13 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     SDL_Color c = seen_wall_color( here, p );
                     if( ll == lit_level::LOW ) {
                         // Poca luz: se ve en monocromo, como en la vista 2D
-                        c = scale_color( to_gray( c ), 0.7 );
+                        c = to_gray( c );
                     }
                     hit.kind = hit_kind::seen;
                     hit.color = c;
                     hit.tex = seen_wall_texture( p );
                     hit.dim = ll == lit_level::LOW;
+                    hit.light = light_at( map_x, map_y );
                     hit.dist = dist;
                     hit.side = side;
                     hit.cell = point( map_x, map_y );
@@ -748,6 +913,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         g.dist = dist;
                         g.side = side;
                         g.u = texture_u( dist, side, ray_x, ray_y );
+                        g.light = light_at( map_x, map_y );
                         g.style = &gs;
                         glass.push_back( g );
                     }
@@ -787,6 +953,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         // Sombreado: cara norte/sur algo más oscura y atenuación por distancia
         double shade = hit.side == 1 ? 0.78 : 1.0;
         shade *= std::max( 0.18, 1.0 / ( 1.0 + dist * 0.12 ) );
+        shade *= hit.light;
         if( hit.kind == hit_kind::memory ) {
             shade *= 0.8;
         }
@@ -808,7 +975,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 // textura no se deforme cuando la pared es más alta que la pantalla.
                 const int tex_h = std::min( line_h, area.h * 8 );
                 const SDL_Rect dst{ area.x + sx, horizon - tex_h / 2, w, tex_h };
-                const double tex_shade = hit.dim ? shade * 0.6 : shade;
+                const double tex_shade = shade;
                 hit.tex->render_copy_strip( renderer, &dst, hit.u, 1,
                                             static_cast<Uint8>( std::clamp( tex_shade * 255.0, 0.0, 255.0 ) ) );
             } else {
@@ -874,6 +1041,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             double cam = 0.0;       // posición horizontal en pantalla: -1 (izq.) a 1 (der.)
             double height_scale = 1.0; // 1.0 = alto de una pared
             lit_level ll = lit_level::LIT;
+            double light = 1.0;     // iluminación de la casilla
         };
         std::vector<billboard> boards;
         constexpr int range = 20;
@@ -915,6 +1083,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         fb.depth = depth;
                         fb.cam = cam;
                         fb.ll = ll;
+                        fb.light = light_at( cx, cy );
                         fb.height_scale = here.impassable( p ) ? 0.75 : 0.45;
                         boards.push_back( std::move( fb ) );
                     }
@@ -932,6 +1101,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         vb.depth = depth;
                         vb.cam = cam;
                         vb.ll = ll;
+                        vb.light = light_at( cx, cy );
                         vb.height_scale = here.impassable( p ) ? 0.7 : 0.35;
                         boards.push_back( std::move( vb ) );
                     }
@@ -941,6 +1111,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 b.depth = depth;
                 b.cam = cam;
                 b.ll = ll;
+                b.light = light_at( cx, cy );
 
                 Creature *critter = tracker.creature_at( p, true );
                 if( critter != nullptr && critter->is_avatar() ) {
@@ -997,9 +1168,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             }
 
             double shade = std::max( 0.3, 1.0 / ( 1.0 + b.depth * 0.12 ) );
-            if( b.ll == lit_level::LOW ) {
-                shade *= 0.6;
-            }
+            shade *= b.light;
             tiles.draw_fp_sprite( b.id, b.category, center_x, bottom, height,
                                   static_cast<int>( 255 * shade ), clips, b.variant );
         }
