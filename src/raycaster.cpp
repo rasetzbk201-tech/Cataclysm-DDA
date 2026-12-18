@@ -412,47 +412,10 @@ bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &
     return false;
 }
 
-// Color del cuerpo de un vehículo: el que más se repite entre sus piezas, sin contar las
-// ruedas, los vidrios, los asientos ni los marcos. Gris acero si no hay ninguna.
-SDL_Color vehicle_body_color( const vehicle &veh )
-{
-    std::unordered_map<Uint32, int> counts;
-    for( int i = 0; i < veh.part_count(); i++ ) {
-        const vehicle_part &vp = veh.part( i );
-        if( vp.removed || vp.is_fake ) {
-            continue;
-        }
-        const std::string id = vp.info().id.str();
-        const auto has = [&id]( const char *word ) {
-            return id.find( word ) != std::string::npos;
-        };
-        if( has( "wheel" ) || has( "tire" ) || has( "windshield" ) || has( "window" ) ||
-            has( "seat" ) || has( "frame" ) || has( "bed" ) ) {
-            continue;
-        }
-        const SDL_Color c = curses_color_to_SDL( vp.info().color );
-        counts[( static_cast<Uint32>( c.r ) << 16 ) | ( static_cast<Uint32>( c.g ) << 8 ) | c.b]++;
-    }
-    Uint32 best_key = ( 110u << 16 ) | ( 120u << 8 ) | 140u; // gris acero
-    int best_count = 0;
-    for( const std::pair<const Uint32, int> &entry : counts ) {
-        if( entry.second > best_count ) {
-            best_count = entry.second;
-            best_key = entry.first;
-        }
-    }
-    return ensure_visible( SDL_Color{ static_cast<Uint8>( best_key >> 16 ),
-                                      static_cast<Uint8>( best_key >> 8 ),
-                                      static_cast<Uint8>( best_key ), 255 } );
-}
-
-// Los vehículos se dibujan como UN solo bloque bajo: todas sus casillas con el mismo color y
-// la misma altura, con una franja más clara arriba, así se ve como una pieza continua.
-// (Los sprites de las piezas están hechos para verse desde arriba y, de frente, se ven rotos.)
-// Devuelve false si en la casilla no hay parte de vehículo.
-bool vehicle_box_style( const level_cache &ch, const map &here, const tripoint_bub_ms &p,
-                        std::unordered_map<const vehicle *, SDL_Color> &color_cache,
-                        SDL_Color &color, double &height )
+// Parte de vehículo que se ve en una casilla: el vehículo, el id de su sprite ("vp_...")
+// y su variante. Devuelve false si en la casilla no hay parte de vehículo.
+bool vehicle_part_sprite( const level_cache &ch, const map &here, const tripoint_bub_ms &p,
+                          const vehicle *&veh, std::string &id, std::string &variant )
 {
     if( !ch.get_veh_in_active_range() || !ch.get_veh_exists_at( p ) ) {
         return false;
@@ -461,13 +424,13 @@ bool vehicle_box_style( const level_cache &ch, const map &here, const tripoint_b
     if( !ovp ) {
         return false;
     }
-    const vehicle *veh = &ovp->vehicle();
-    auto it = color_cache.find( veh );
-    if( it == color_cache.end() ) {
-        it = color_cache.emplace( veh, vehicle_body_color( *veh ) ).first;
+    const vpart_display vd = ovp->vehicle().get_display_of_tile( ovp->mount_pos() );
+    if( vd.id.is_null() ) {
+        return false;
     }
-    color = it->second;
-    height = 0.6;
+    veh = &ovp->vehicle();
+    id = "vp_" + vd.id.str();
+    variant = vd.variant.id;
     return true;
 }
 
@@ -486,7 +449,6 @@ struct ray_hit {
     const texture *tex = nullptr; // sprite del tileset para texturizar la pared (si hay)
     double u = 0.0;               // columna de la textura, de 0 a 1
     bool dim = false;             // poca luz (se ve en gris)
-    double height = 1.0;          // 1.0 = pared entera; menos = bloque bajo (vehículos)
     double light = 1.0;           // iluminación de la casilla (0.3 a 1)
 };
 
@@ -504,9 +466,6 @@ struct glass_hit {
     double u = 0.0;
     double light = 1.0;
     const glass_style *style = nullptr;
-    bool solid = false;       // bloque de color sólido (parte de vehículo) en vez de lámina
-    SDL_Color color{ 0, 0, 0, 255 };
-    double box_height = 0.5;
 };
 
 // Vértice del suelo o techo en coordenadas de cámara:
@@ -869,6 +828,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
     std::unordered_map<int, const texture *> wall_tex_cache;
     std::unordered_map<std::string, const texture *> memory_tex_cache;
+    std::unordered_map<std::string, const texture *> veh_tex_cache;
     const auto seen_wall_texture = [&]( const tripoint_bub_ms &p ) -> const texture * {
         if( here.has_furn( p ) ) {
             const furn_id f = here.furn( p );
@@ -884,7 +844,20 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
         const ter_id t = here.ter( p );
         if( t->transparent ) {
-            return nullptr; // parte de vehículo u otra cosa sin sprite de pared (se dibuja como bloque)
+            // Lo opaco que no es mueble ni terreno: partes de vehículo (puertas, paneles...)
+            const vehicle *pv = nullptr;
+            std::string vid;
+            std::string vvar;
+            if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar ) ) {
+                return nullptr;
+            }
+            const std::string key = vid + "|" + vvar;
+            auto vit = veh_tex_cache.find( key );
+            if( vit == veh_tex_cache.end() ) {
+                vit = veh_tex_cache.emplace( key, tiles.get_fp_wall_texture( vid,
+                                             TILE_CATEGORY::VEHICLE_PART, vvar ) ).first;
+            }
+            return vit->second;
         }
         auto it = wall_tex_cache.find( t.to_i() );
         if( it == wall_tex_cache.end() ) {
@@ -901,8 +874,15 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         return it->second;
     };
 
-    // Color de cada vehículo (se calcula una vez por cuadro)
-    std::unordered_map<const vehicle *, SDL_Color> veh_color_cache;
+    // Vehículo en el que está la cámara (el propio, al conducir): sus piezas no se dibujan como
+    // paredes ni como bloques, para no taparse la vista; solo se ven sus parabrisas y ventanas.
+    const vehicle *own_veh = nullptr;
+    {
+        std::string unused_id;
+        std::string unused_variant;
+        vehicle_part_sprite( ch, here, pos, own_veh, unused_id, unused_variant );
+    }
+    std::unordered_map<std::string, glass_style> veh_glass_cache;
     // Casillas "de cristal": ventanas, puertas abiertas y rejas o vallas
     std::unordered_map<int, glass_style> glass_cache;
     const auto glass_style_for = [&]( const tripoint_bub_ms &p ) -> const glass_style & {
@@ -957,30 +937,52 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
         return wall_x;
     };
+    // Pieza de vehículo en la casilla `p` dibujada como lámina fija en la cara de la casilla
+    // (como un sprite de pared: no gira hacia la cámara y cubre todo el ancho de la casilla):
+    // los parabrisas y ventanas, semitransparentes; el resto de las piezas que dejan ver (ruedas,
+    // asientos, marcos...) solo en vehículos ajenos. nullptr si no hay nada que dibujar.
+    const auto vehicle_glass_style = [&]( const tripoint_bub_ms &p, bool opaque_part ) -> const glass_style * {
+        const vehicle *pv = nullptr;
+        std::string vid;
+        std::string vvar;
+        if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar ) ) {
+            return nullptr;
+        }
+        const bool own = pv == own_veh;
+        const auto has = [&vid]( const char *word ) {
+            return vid.find( word ) != std::string::npos;
+        };
+        const bool window = has( "windshield" ) || has( "window" );
+        if( ( opaque_part && !own ) || ( own && !window ) ) {
+            return nullptr; // las paredes de otros vehículos las dibuja el rayo; las piezas propias no
+        }
+        const std::string key = vid + "|" + vvar;
+        auto it = veh_glass_cache.find( key );
+        if( it == veh_glass_cache.end() ) {
+            glass_style gs;
+            gs.tex = tiles.get_fp_wall_texture( vid, TILE_CATEGORY::VEHICLE_PART, vvar );
+            if( window ) {
+                gs.height = 0.8;
+                gs.alpha = 150;
+            } else if( has( "wheel" ) || has( "tire" ) ) {
+                gs.height = 0.35;
+            } else if( has( "seat" ) || has( "bed" ) ) {
+                gs.height = 0.4;
+            } else if( has( "frame" ) ) {
+                gs.height = 0.2;
+            } else {
+                gs.height = 0.5;
+            }
+            it = veh_glass_cache.emplace( key, gs ).first;
+        }
+        return it->second.tex != nullptr ? &it->second : nullptr;
+    };
     std::vector<glass_hit> glass; // por columna, de cerca a lejos
     // Dibuja las láminas de la columna, de lejos a cerca, encima de lo ya dibujado
     const auto draw_glass = [&]( int sx, int w ) {
         for( auto it = glass.rbegin(); it != glass.rend(); ++it ) {
             const double d = std::max( it->dist, 0.05 );
             const double line_h = area.h / d;
-            if( it->solid ) {
-                const double box_shade = ( it->side == 1 ? 0.78 : 1.0 ) *
-                                         std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) ) * it->light;
-                const int box_h = static_cast<int>( line_h * it->box_height );
-                const int floor_y = horizon + static_cast<int>( line_h / 2 );
-                if( box_h >= 1 ) {
-                    const int box_top = std::max( area.y, floor_y - box_h );
-                    const int box_bottom = std::min( area.y + area.h, floor_y );
-                    if( box_bottom > box_top ) {
-                        geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, box_bottom - box_top },
-                                        scale_color( it->color, box_shade ) );
-                        const int band_bottom = std::min( box_bottom, box_top + std::max( 2, box_h / 9 ) );
-                        geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, band_bottom - box_top },
-                                        scale_color( it->color, std::min( 1.0, box_shade * 1.45 ) ) );
-                    }
-                }
-                continue;
-            }
             const int height = static_cast<int>( line_h * it->style->height );
             if( height < 1 ) {
                 continue;
@@ -1056,8 +1058,25 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             if( is_seen( ll ) ) {
                 // La casilla se ve ahora: ¿bloquea la visión? (sin contar
                 // humo/campos, que no son paredes)
-                if( !ch.transparent_cache_wo_fields[map_x][map_y] ) {
-                    const tripoint_bub_ms p( map_x, map_y, z );
+                const tripoint_bub_ms p( map_x, map_y, z );
+                bool opaque = !ch.transparent_cache_wo_fields[map_x][map_y];
+                const glass_style *vehicle_style = nullptr;
+                if( ch.get_veh_in_active_range() && ch.get_veh_exists_at( p ) ) {
+                    const bool furn_opaque = here.has_furn( p ) && !here.furn( p )->transparent;
+                    if( !furn_opaque && here.ter( p )->transparent ) {
+                        // Parte de vehículo: las piezas del propio vehículo no son paredes
+                        vehicle_style = vehicle_glass_style( p, opaque );
+                        if( opaque && own_veh != nullptr ) {
+                            const vehicle *pv = nullptr;
+                            std::string vid;
+                            std::string vvar;
+                            if( vehicle_part_sprite( ch, here, p, pv, vid, vvar ) && pv == own_veh ) {
+                                opaque = false;
+                            }
+                        }
+                    }
+                }
+                if( opaque ) {
                     SDL_Color c = seen_wall_color( here, p );
                     if( ll == lit_level::LOW ) {
                         // Poca luz: se ve en monocromo, como en la vista 2D
@@ -1067,47 +1086,27 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     hit.color = c;
                     hit.tex = seen_wall_texture( p );
                     hit.dim = ll == lit_level::LOW;
-                    // Parte de vehículo opaca: bloque bajo de color sólido en vez de pared alta
-                    SDL_Color vcol;
-                    double vheight = 1.0;
-                    const bool furn_opaque = here.has_furn( p ) && !here.furn( p )->transparent;
-                    if( !furn_opaque && here.ter( p )->transparent &&
-                        vehicle_box_style( ch, here, p, veh_color_cache, vcol, vheight ) ) {
-                        hit.color = ll == lit_level::LOW ? to_gray( vcol ) : vcol;
-                        hit.tex = nullptr;
-                        hit.height = vheight;
-                    }
                     hit.light = light_at( map_x, map_y );
                     hit.dist = dist;
                     hit.side = side;
                     hit.cell = point( map_x, map_y );
                     break;
                 } else {
-                    // Se ve a través de la casilla: ¿es una ventana, reja o puerta abierta?
-                    const glass_style &gs = glass_style_for( tripoint_bub_ms( map_x, map_y, z ) );
-                    if( gs.tex != nullptr ) {
+                    // Se ve a través de la casilla: ¿es una ventana, reja o puerta abierta, o una
+                    // pieza de vehículo que se dibuja como lámina?
+                    const glass_style *gs = vehicle_style;
+                    if( gs == nullptr ) {
+                        const glass_style &terrain_style = glass_style_for( p );
+                        gs = terrain_style.tex != nullptr ? &terrain_style : nullptr;
+                    }
+                    if( gs != nullptr ) {
                         glass_hit g;
                         g.dist = dist;
                         g.side = side;
                         g.u = texture_u( dist, side, ray_x, ray_y );
                         g.light = light_at( map_x, map_y );
-                        g.style = &gs;
+                        g.style = gs;
                         glass.push_back( g );
-                    } else {
-                        // Parte de vehículo que no tapa la vista: bloque bajo de color
-                        SDL_Color vcol;
-                        double vheight = 0.5;
-                        if( vehicle_box_style( ch, here, tripoint_bub_ms( map_x, map_y, z ),
-                                               veh_color_cache, vcol, vheight ) ) {
-                            glass_hit g;
-                            g.dist = dist;
-                            g.side = side;
-                            g.light = light_at( map_x, map_y );
-                            g.solid = true;
-                            g.color = ll == lit_level::LOW ? to_gray( vcol ) : vcol;
-                            g.box_height = vheight;
-                            glass.push_back( g );
-                        }
                     }
                 }
             } else {
@@ -1160,21 +1159,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         const int line_h = static_cast<int>( area.h / dist );
         const int top = std::max( area.y, horizon - line_h / 2 );
         const int bottom = std::min( area.y + area.h, horizon + line_h / 2 );
-        if( hit.height < 0.999 ) {
-            // Bloque bajo: del suelo hasta una fracción de la altura de una pared, con una
-            // franja más clara arriba que le da volumen
-            const int box_h = static_cast<int>( line_h * hit.height );
-            const int floor_y = horizon + line_h / 2;
-            const int box_top = std::max( area.y, floor_y - box_h );
-            const int box_bottom = std::min( area.y + area.h, floor_y );
-            if( box_bottom > box_top ) {
-                geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, box_bottom - box_top },
-                                scale_color( hit.color, shade ) );
-                const int band_bottom = std::min( box_bottom, box_top + std::max( 2, box_h / 9 ) );
-                geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, band_bottom - box_top },
-                                scale_color( hit.color, std::min( 1.0, shade * 1.45 ) ) );
-            }
-        } else if( bottom > top ) {
+        if( bottom > top ) {
             if( hit.tex != nullptr ) {
                 // Pared texturizada: una franja del sprite estirada a la altura de la pared.
                 // El rectángulo no se recorta (lo hace el área de dibujo) para que la
