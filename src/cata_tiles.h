@@ -526,6 +526,10 @@ class cata_tiles
         bool draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x, int bottom_y,
                              int height, int shade, const std::vector<SDL_Rect> &clips,
                              const std::string &variant = "" );
+        /// Vista en primera persona: dibuja encima del sprite base de un personaje (jugador o
+        /// NPC) su ropa, equipo, pelo y mutaciones, igual que la vista 2D.
+        void draw_fp_overlays( const Character &ch, int center_x, int bottom_y, int height, int shade,
+                               const std::vector<SDL_Rect> &clips );
         void draw_om( const point &dest, const tripoint_abs_omt &center_abs_omt, bool blink );
 
         /** Minimap functionality */

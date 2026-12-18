@@ -8096,7 +8096,8 @@ look_around_result game::look_around(
 
             int first_line = 1;
             const int last_line = getmaxy( w_info ) - 4;
-            pre_print_all_tile_info( lp, w_info, first_line, last_line, cache );
+            pre_print_all_tile_info( first_person::look_info_cell( lp ), w_info, first_line, last_line,
+                                    cache );
 
             wnoutrefresh( w_info );
         } );

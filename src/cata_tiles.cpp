@@ -2995,6 +2995,23 @@ bool cata_tiles::draw_from_id_string_internal( const std::string &id, TILE_CATEG
     return true;
 }
 
+void cata_tiles::draw_fp_overlays( const Character &ch, int center_x, int bottom_y, int height,
+                                   int shade, const std::vector<SDL_Rect> &clips )
+{
+    const std::vector<trait_id> override_look_muts = ch.get_functioning_mutations( true,
+    false, []( const mutation_branch & mut ) {
+        return mut.override_look.has_value();
+    } );
+    const std::vector<std::pair<std::string, std::string>> overlays = override_look_muts.empty() ?
+            ch.get_overlay_ids() : ch.get_overlay_ids_when_override_look();
+    for( const std::pair<std::string, std::string> &overlay : overlays ) {
+        std::string draw_id = overlay.first;
+        if( find_overlay_looks_like( ch.male, overlay.first, overlay.second, draw_id ) ) {
+            draw_fp_sprite( draw_id, TILE_CATEGORY::NONE, center_x, bottom_y, height, shade, clips );
+        }
+    }
+}
+
 const texture *cata_tiles::get_fp_floor_texture( const std::string &id, TILE_CATEGORY category )
 {
     std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, "" );

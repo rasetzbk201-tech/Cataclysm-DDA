@@ -48,6 +48,11 @@ void rotate_cursor_delta( tripoint_rel_ms &delta );
 // ellas y la primera persona está activa (ya quedó resuelta).
 bool handle_cursor_action( const std::string &action );
 
+// Mirando con la primera persona: casilla cuya información debe mostrar el panel de "mirar".
+// Es la casilla del cursor, salvo que la cámara no esté sobre una criatura y enfoque otra al
+// frente (o una pared): entonces es esa. Fuera de ese caso devuelve `lp` sin cambios.
+tripoint_bub_ms look_info_cell( const tripoint_bub_ms &lp );
+
 #if defined(TILES)
 // Lo que el juego pide marcar encima del mapa mientras se mira o se apunta
 // (cata_tiles lo recoge antes de dibujar sus propias animaciones).

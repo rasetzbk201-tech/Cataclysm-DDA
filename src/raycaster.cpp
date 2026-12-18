@@ -63,6 +63,12 @@ bool cursor_active = false;
 // su posición base, siguiendo la dirección de la mirada. El jugador no se mueve.
 int dolly_steps = 0;
 constexpr int max_dolly = 12;
+// Apuntar: al elegir objetivo la cámara se coloca frente a él, mirándolo desde el lado del
+// tirador (una vez por sesión: después se puede girar a mano) y a `aim_pullback` casillas
+// de distancia, para que se vea. K la acerca hasta quedar encima del objetivo.
+bool aim_initialized = false;
+bool aiming_now = false;
+constexpr int aim_pullback = 2;
 // Para devolver la cámara al jugador cuando éste cambia de casilla
 bool last_player_pos_valid = false;
 tripoint_bub_ms last_player_pos;
@@ -116,6 +122,57 @@ void add_android_shortcuts()
 }
 #endif
 
+// Posición de la cámara: la base (jugador o cursor) adelantada o retrasada `steps` casillas
+// en la dirección de la mirada, sin atravesar casillas que bloquean la vista.
+// `applied` devuelve cuántas casillas se pudieron recorrer (con su signo).
+tripoint_bub_ms dolly_camera( const level_cache &ch, const tripoint_bub_ms &base, int steps,
+                              int &applied )
+{
+    const int sign = steps >= 0 ? 1 : -1;
+    const point step = facing_delta[facing];
+    tripoint_bub_ms cam = base;
+    applied = 0;
+    for( int i = 0; i < std::abs( steps ); i++ ) {
+        const int nx = cam.x() + step.x * sign;
+        const int ny = cam.y() + step.y * sign;
+        if( nx < 0 || ny < 0 || nx >= MAPSIZE_X || ny >= MAPSIZE_Y ||
+            !ch.transparent_cache_wo_fields[nx][ny] ) {
+            break; // no se atraviesan paredes
+        }
+        cam = tripoint_bub_ms( nx, ny, base.z() );
+        applied += sign;
+    }
+    return cam;
+}
+
+// Lo que la cámara enfoca: yendo hacia adelante desde `cam`, la primera criatura que el
+// jugador ve o la primera casilla que bloquea la vista (pared, puerta cerrada...).
+std::optional<tripoint_bub_ms> focus_cell( const map &here, avatar &you, const level_cache &ch,
+        const tripoint_bub_ms &cam )
+{
+    const point step = facing_delta[facing];
+    for( int k = 1; k <= 12; k++ ) {
+        const int x = cam.x() + step.x * k;
+        const int y = cam.y() + step.y * k;
+        if( x < 0 || y < 0 || x >= MAPSIZE_X || y >= MAPSIZE_Y ) {
+            break;
+        }
+        const lit_level ll = ch.visibility_cache[x][y];
+        if( ll != lit_level::LOW && ll != lit_level::LIT && ll != lit_level::BRIGHT ) {
+            break; // lo que no se ve no se describe
+        }
+        const tripoint_bub_ms p( x, y, cam.z() );
+        Creature *critter = get_creature_tracker().creature_at( p, true );
+        if( critter != nullptr && !critter->is_avatar() && you.sees( here, *critter ) ) {
+            return p;
+        }
+        if( !ch.transparent_cache_wo_fields[x][y] ) {
+            return p;
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 bool is_enabled()
@@ -126,6 +183,30 @@ bool is_enabled()
 int get_facing()
 {
     return facing;
+}
+
+tripoint_bub_ms look_info_cell( const tripoint_bub_ms &lp )
+{
+    if( !enabled || !cursor_active || aiming_now ) {
+        return lp;
+    }
+    map &here = get_map();
+    avatar &you = get_avatar();
+    if( lp.z() != you.pos_bub( here ).z() || lp.x() < 0 || lp.y() < 0 || lp.x() >= MAPSIZE_X ||
+        lp.y() >= MAPSIZE_Y ) {
+        return lp;
+    }
+    // Con la cámara encima de una criatura, se describe esa criatura (el cursor)
+    Creature *under = get_creature_tracker().creature_at( lp, true );
+    if( under != nullptr && !under->is_avatar() && you.sees( here, *under ) ) {
+        return lp;
+    }
+    // Si no, se describe lo que la cámara enfoca al frente
+    const level_cache &ch = here.access_cache( lp.z() );
+    int applied = 0;
+    const tripoint_bub_ms cam = dolly_camera( ch, lp, dolly_steps, applied );
+    const std::optional<tripoint_bub_ms> focus = focus_cell( here, you, ch, cam );
+    return focus ? *focus : lp;
 }
 
 bool handle_cursor_action( const std::string &action )
@@ -330,10 +411,15 @@ bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &
     return false;
 }
 
-// Parte de vehículo que se ve en una casilla: id del sprite ("vp_...") y su variante.
-bool vehicle_part_sprite( const map &here, const tripoint_bub_ms &p, std::string &id,
-                          std::string &variant )
+// Los vehículos se dibujan como bloques bajos de color sólido, con una franja clara arriba:
+// los sprites de las piezas están hechos para verse desde arriba y, de frente, se ven rotos.
+// Devuelve false si en la casilla no hay parte de vehículo.
+bool vehicle_box_style( const level_cache &ch, const map &here, const tripoint_bub_ms &p,
+                        SDL_Color &color, double &height )
 {
+    if( !ch.get_veh_in_active_range() || !ch.get_veh_exists_at( p ) ) {
+        return false;
+    }
     const optional_vpart_position ovp = here.veh_at( p );
     if( !ovp ) {
         return false;
@@ -342,8 +428,26 @@ bool vehicle_part_sprite( const map &here, const tripoint_bub_ms &p, std::string
     if( vd.id.is_null() ) {
         return false;
     }
-    id = "vp_" + vd.id.str();
-    variant = vd.variant.id;
+    const std::string id = vd.id.str();
+    const auto has = [&id]( const char *word ) {
+        return id.find( word ) != std::string::npos;
+    };
+    color = ensure_visible( curses_color_to_SDL( vd.color ) );
+    height = 0.55; // carrocería: puertas, paneles, capó, baúl...
+    if( has( "wheel" ) || has( "tire" ) ) {
+        color = SDL_Color{ 45, 45, 50, 255 };
+        height = 0.3;
+    } else if( has( "windshield" ) || has( "window" ) ) {
+        color = SDL_Color{ 110, 165, 190, 255 };
+        height = 0.8;
+    } else if( has( "roof" ) ) {
+        height = 0.9;
+    } else if( has( "seat" ) || has( "bed" ) ) {
+        height = 0.4;
+    } else if( has( "frame" ) ) {
+        color = SDL_Color{ 85, 85, 92, 255 };
+        height = 0.2;
+    }
     return true;
 }
 
@@ -362,6 +466,7 @@ struct ray_hit {
     const texture *tex = nullptr; // sprite del tileset para texturizar la pared (si hay)
     double u = 0.0;               // columna de la textura, de 0 a 1
     bool dim = false;             // poca luz (se ve en gris)
+    double height = 1.0;          // 1.0 = pared entera; menos = bloque bajo (vehículos)
     double light = 1.0;           // iluminación de la casilla (0.3 a 1)
 };
 
@@ -379,6 +484,9 @@ struct glass_hit {
     double u = 0.0;
     double light = 1.0;
     const glass_style *style = nullptr;
+    bool solid = false;       // bloque de color sólido (parte de vehículo) en vez de lámina
+    SDL_Color color{ 0, 0, 0, 255 };
+    double box_height = 0.5;
 };
 
 // Vértice del suelo o techo en coordenadas de cámara:
@@ -493,9 +601,11 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             dolly_steps = 0; // al salir del modo la cámara vuelve a su sitio
         }
         cursor_active = false;
+        aim_initialized = false;
     } else if( !cursor_active ) {
         cursor_active = true;
         dolly_steps = 0;
+        aim_initialized = false;
 #if defined(__ANDROID__)
         // Girar y desplazar la cámara también desde los botones de acceso rápido
         const std::string category = aiming ? "TARGET" : "LOOK";
@@ -505,14 +615,29 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         add_best_key_for_action_to_quick_shortcuts( ACTION_FP_TURN_LEFT, category, false );
 #endif
     }
+    aiming_now = cursor_active && aiming;
     const bool looking = cursor_active && !aiming;
+    if( aiming_now && !aim_initialized ) {
+        // Apuntar: la cámara mira hacia el objetivo, desde el lado del tirador
+        const tripoint_bub_ms &cur = overlay.cursors.back();
+        const int cdx = cur.x() - player_pos.x();
+        const int cdy = cur.y() - player_pos.y();
+        if( cur.z() == z && ( cdx != 0 || cdy != 0 ) ) {
+            // 0 = norte, creciendo en sentido horario; se redondea a múltiplos de 45 grados
+            const double angle = std::atan2( static_cast<double>( cdx ), static_cast<double>( -cdy ) );
+            const int octant = static_cast<int>( std::lround( angle / 0.7853981633974483 ) );
+            facing = ( ( octant % 8 ) + 8 ) % 8;
+            dolly_steps = -aim_pullback;
+            aim_initialized = true;
+        }
+    }
 
     // ---- Posición de la cámara ----
-    // Mirar: la cámara se mueve con el cursor, como si el personaje caminara hasta allí
-    // (el personaje no se mueve). Apuntar: la cámara parte del jugador. En ambos modos
-    // K/J la adelantan o retrasan por casillas libres y H/L giran la mirada.
+    // Mirar y apuntar: la cámara se mueve con el cursor (el objetivo), como si el personaje
+    // caminara hasta allí (el personaje no se mueve). K/J la adelantan o retrasan por
+    // casillas libres y H/L giran la mirada.
     tripoint_bub_ms cam_pos = player_pos;
-    if( looking ) {
+    if( cursor_active ) {
         const tripoint_bub_ms &cur = overlay.cursors.back();
         if( cur.z() == z && cur.x() >= 0 && cur.y() >= 0 && cur.x() < MAPSIZE_X &&
             cur.y() < MAPSIZE_Y ) {
@@ -520,20 +645,9 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
     }
     {
-        const int sign = dolly_steps >= 0 ? 1 : -1;
-        const point step = facing_delta[facing];
         int applied = 0;
-        for( int i = 0; i < std::abs( dolly_steps ); i++ ) {
-            const int nx = cam_pos.x() + step.x * sign;
-            const int ny = cam_pos.y() + step.y * sign;
-            if( nx < 0 || ny < 0 || nx >= MAPSIZE_X || ny >= MAPSIZE_Y ||
-                !ch.transparent_cache_wo_fields[nx][ny] ) {
-                break; // no se atraviesan paredes
-            }
-            cam_pos = tripoint_bub_ms( nx, ny, z );
-            applied++;
-        }
-        dolly_steps = applied * sign;
+        cam_pos = dolly_camera( ch, cam_pos, dolly_steps, applied );
+        dolly_steps = applied;
     }
     const tripoint_bub_ms pos = cam_pos; // a partir de aquí `pos` es la cámara
     const bool displaced = pos.x() != player_pos.x() || pos.y() != player_pos.y();
@@ -709,7 +823,6 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
     std::unordered_map<int, const texture *> wall_tex_cache;
     std::unordered_map<std::string, const texture *> memory_tex_cache;
-    std::unordered_map<std::string, const texture *> veh_tex_cache;
     const auto seen_wall_texture = [&]( const tripoint_bub_ms &p ) -> const texture * {
         if( here.has_furn( p ) ) {
             const furn_id f = here.furn( p );
@@ -725,19 +838,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         }
         const ter_id t = here.ter( p );
         if( t->transparent ) {
-            // Lo opaco que no es mueble ni terreno: partes de vehículo (puertas, paneles...)
-            std::string vid;
-            std::string vvar;
-            if( !vehicle_part_sprite( here, p, vid, vvar ) ) {
-                return nullptr;
-            }
-            const std::string key = vid + "|" + vvar;
-            auto vit = veh_tex_cache.find( key );
-            if( vit == veh_tex_cache.end() ) {
-                vit = veh_tex_cache.emplace( key, tiles.get_fp_wall_texture( vid,
-                                             TILE_CATEGORY::VEHICLE_PART, vvar ) ).first;
-            }
-            return vit->second;
+            return nullptr; // parte de vehículo u otra cosa sin sprite de pared (se dibuja como bloque)
         }
         auto it = wall_tex_cache.find( t.to_i() );
         if( it == wall_tex_cache.end() ) {
@@ -814,6 +915,24 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         for( auto it = glass.rbegin(); it != glass.rend(); ++it ) {
             const double d = std::max( it->dist, 0.05 );
             const double line_h = area.h / d;
+            if( it->solid ) {
+                const double box_shade = ( it->side == 1 ? 0.78 : 1.0 ) *
+                                         std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) ) * it->light;
+                const int box_h = static_cast<int>( line_h * it->box_height );
+                const int floor_y = horizon + static_cast<int>( line_h / 2 );
+                if( box_h >= 1 ) {
+                    const int box_top = std::max( area.y, floor_y - box_h );
+                    const int box_bottom = std::min( area.y + area.h, floor_y );
+                    if( box_bottom > box_top ) {
+                        geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, box_bottom - box_top },
+                                        scale_color( it->color, box_shade ) );
+                        const int band_bottom = std::min( box_bottom, box_top + std::max( 2, box_h / 9 ) );
+                        geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, band_bottom - box_top },
+                                        scale_color( it->color, std::min( 1.0, box_shade * 1.45 ) ) );
+                    }
+                }
+                continue;
+            }
             const int height = static_cast<int>( line_h * it->style->height );
             if( height < 1 ) {
                 continue;
@@ -900,6 +1019,16 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     hit.color = c;
                     hit.tex = seen_wall_texture( p );
                     hit.dim = ll == lit_level::LOW;
+                    // Parte de vehículo opaca: bloque bajo de color sólido en vez de pared alta
+                    SDL_Color vcol;
+                    double vheight = 1.0;
+                    const bool furn_opaque = here.has_furn( p ) && !here.furn( p )->transparent;
+                    if( !furn_opaque && here.ter( p )->transparent &&
+                        vehicle_box_style( ch, here, p, vcol, vheight ) ) {
+                        hit.color = ll == lit_level::LOW ? to_gray( vcol ) : vcol;
+                        hit.tex = nullptr;
+                        hit.height = vheight;
+                    }
                     hit.light = light_at( map_x, map_y );
                     hit.dist = dist;
                     hit.side = side;
@@ -916,6 +1045,21 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         g.light = light_at( map_x, map_y );
                         g.style = &gs;
                         glass.push_back( g );
+                    } else {
+                        // Parte de vehículo que no tapa la vista: bloque bajo de color
+                        SDL_Color vcol;
+                        double vheight = 0.5;
+                        if( vehicle_box_style( ch, here, tripoint_bub_ms( map_x, map_y, z ), vcol,
+                                               vheight ) ) {
+                            glass_hit g;
+                            g.dist = dist;
+                            g.side = side;
+                            g.light = light_at( map_x, map_y );
+                            g.solid = true;
+                            g.color = ll == lit_level::LOW ? to_gray( vcol ) : vcol;
+                            g.box_height = vheight;
+                            glass.push_back( g );
+                        }
                     }
                 }
             } else {
@@ -968,7 +1112,21 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         const int line_h = static_cast<int>( area.h / dist );
         const int top = std::max( area.y, horizon - line_h / 2 );
         const int bottom = std::min( area.y + area.h, horizon + line_h / 2 );
-        if( bottom > top ) {
+        if( hit.height < 0.999 ) {
+            // Bloque bajo: del suelo hasta una fracción de la altura de una pared, con una
+            // franja más clara arriba que le da volumen
+            const int box_h = static_cast<int>( line_h * hit.height );
+            const int floor_y = horizon + line_h / 2;
+            const int box_top = std::max( area.y, floor_y - box_h );
+            const int box_bottom = std::min( area.y + area.h, floor_y );
+            if( box_bottom > box_top ) {
+                geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, box_bottom - box_top },
+                                scale_color( hit.color, shade ) );
+                const int band_bottom = std::min( box_bottom, box_top + std::max( 2, box_h / 9 ) );
+                geometry->rect( renderer, SDL_Rect{ area.x + sx, box_top, w, band_bottom - box_top },
+                                scale_color( hit.color, std::min( 1.0, shade * 1.45 ) ) );
+            }
+        } else if( bottom > top ) {
             if( hit.tex != nullptr ) {
                 // Pared texturizada: una franja del sprite estirada a la altura de la pared.
                 // El rectángulo no se recorta (lo hace el área de dibujo) para que la
@@ -1036,6 +1194,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         struct billboard {
             std::string id;
             std::string variant;    // variante del sprite (partes de vehículo)
+            const Character *character = nullptr; // para dibujar su ropa y equipo encima
             TILE_CATEGORY category = TILE_CATEGORY::NONE;
             double depth = 0.0;     // distancia en la dirección de la mirada
             double cam = 0.0;       // posición horizontal en pantalla: -1 (izq.) a 1 (der.)
@@ -1089,24 +1248,6 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     }
                 }
 
-                // Partes de vehículo que no tapan la vista (marcos, ruedas, asientos...)
-                if( ch.transparent_cache_wo_fields[cx][cy] ) {
-                    std::string vid;
-                    std::string vvar;
-                    if( vehicle_part_sprite( here, p, vid, vvar ) ) {
-                        billboard vb;
-                        vb.id = vid;
-                        vb.variant = vvar;
-                        vb.category = TILE_CATEGORY::VEHICLE_PART;
-                        vb.depth = depth;
-                        vb.cam = cam;
-                        vb.ll = ll;
-                        vb.light = light_at( cx, cy );
-                        vb.height_scale = here.impassable( p ) ? 0.7 : 0.35;
-                        boards.push_back( std::move( vb ) );
-                    }
-                }
-
                 billboard b;
                 b.depth = depth;
                 b.cam = cam;
@@ -1117,6 +1258,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 if( critter != nullptr && critter->is_avatar() ) {
                     // El jugador visto desde otra posición de la cámara
                     b.id = you.male ? "player_male" : "player_female";
+                    b.character = critter->as_character();
                     b.category = TILE_CATEGORY::NONE;
                     b.height_scale = 0.9;
                 } else if( critter != nullptr && you.sees( here, *critter ) ) {
@@ -1126,6 +1268,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         b.height_scale = 0.9;
                     } else if( const Character *c = critter->as_character() ) {
                         b.id = c->male ? "npc_male" : "npc_female";
+                        b.character = c;
                         b.category = TILE_CATEGORY::NONE;
                         b.height_scale = 0.9;
                     }
@@ -1169,8 +1312,12 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
 
             double shade = std::max( 0.3, 1.0 / ( 1.0 + b.depth * 0.12 ) );
             shade *= b.light;
-            tiles.draw_fp_sprite( b.id, b.category, center_x, bottom, height,
-                                  static_cast<int>( 255 * shade ), clips, b.variant );
+            const int shade_i = static_cast<int>( 255 * shade );
+            tiles.draw_fp_sprite( b.id, b.category, center_x, bottom, height, shade_i, clips,
+                                  b.variant );
+            if( b.character != nullptr ) {
+                tiles.draw_fp_overlays( *b.character, center_x, bottom, height, shade_i, clips );
+            }
         }
         // draw_fp_sprite deja el recorte de la última franja: se restaura el del área
         SDL_RenderSetClipRect( renderer.get(), &area );
@@ -1269,8 +1416,18 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         // draw_fp_sprite y los marcos dejan el recorte de la última franja
         SDL_RenderSetClipRect( renderer.get(), &area );
 
-        // Mirar: la cámara está sobre el cursor, así que se marca el centro de la pantalla
+        // Mirar: la casilla que la cámara enfoca (la que describe el panel) se marca con un marco
         if( looking ) {
+            const tripoint_bub_ms &cursor_cell = overlay.cursors.back();
+            const tripoint_bub_ms info_cell = look_info_cell( cursor_cell );
+            if( info_cell != cursor_cell ) {
+                draw_marker( "cursor", info_cell, marker_color, false );
+                SDL_RenderSetClipRect( renderer.get(), &area );
+            }
+        }
+
+        // Mirar y apuntar: la cámara está sobre el cursor, así que se marca el centro de la pantalla
+        if( cursor_active ) {
             const int arm = std::max( 6, area.h / 40 );
             const int th = std::max( 2, area.h / 200 );
             const int mx = area.x + area.w / 2;
