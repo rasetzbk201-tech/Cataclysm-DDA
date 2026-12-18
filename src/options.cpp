@@ -2568,6 +2568,30 @@ void options_manager::add_options_graphics()
     } );
     add_empty_line();
 
+    add_option_group( "graphics", Group( "fp_view_opts", to_translation( "First person view options" ),
+                                         to_translation( "Options regarding the first person view." ) ),
+    [&]( const std::string & page_id ) {
+        add( "FP_FOV", page_id, to_translation( "Field of view" ),
+             to_translation( "Horizontal field of view of the first person view, in degrees.  A wider view shows more but stretches the sides." ),
+             40, 110, 67, COPT_CURSES_HIDE
+           );
+
+        add( "FP_QUALITY", page_id, to_translation( "Quality" ),
+             to_translation( "Drawing quality of the first person view.  Lower values run faster on slow devices." ),
+        {   { "low", to_translation( "Low" ) },
+            { "medium", to_translation( "Medium" ) },
+            { "high", to_translation( "High" ) },
+            { "ultra", to_translation( "Very high" ) }
+        },
+        "high", COPT_CURSES_HIDE );
+
+        add( "FP_DISTANCE", page_id, to_translation( "Draw distance" ),
+             to_translation( "How many tiles away walls and objects are drawn in the first person view.  Lower values run faster." ),
+             8, 60, 60, COPT_CURSES_HIDE
+           );
+    } );
+    add_empty_line();
+
     add_option_group( "graphics", Group( "pix_minimap_opts", to_translation( "Pixel minimap options" ),
                                          to_translation( "Options regarding pixel minimap." ) ),
     [&]( const std::string & page_id ) {

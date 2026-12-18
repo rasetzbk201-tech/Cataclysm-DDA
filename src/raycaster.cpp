@@ -25,6 +25,7 @@
 #include "messages.h"
 #include "monster.h"
 #include "mtype.h"
+#include "options.h"
 #include "point.h"
 #include "string_formatter.h"
 #include "type_id.h"
@@ -411,10 +412,46 @@ bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &
     return false;
 }
 
-// Los vehículos se dibujan como bloques bajos de color sólido, con una franja clara arriba:
-// los sprites de las piezas están hechos para verse desde arriba y, de frente, se ven rotos.
+// Color del cuerpo de un vehículo: el que más se repite entre sus piezas, sin contar las
+// ruedas, los vidrios, los asientos ni los marcos. Gris acero si no hay ninguna.
+SDL_Color vehicle_body_color( const vehicle &veh )
+{
+    std::unordered_map<Uint32, int> counts;
+    for( int i = 0; i < veh.part_count(); i++ ) {
+        const vehicle_part &vp = veh.part( i );
+        if( vp.removed || vp.is_fake ) {
+            continue;
+        }
+        const std::string id = vp.info().id.str();
+        const auto has = [&id]( const char *word ) {
+            return id.find( word ) != std::string::npos;
+        };
+        if( has( "wheel" ) || has( "tire" ) || has( "windshield" ) || has( "window" ) ||
+            has( "seat" ) || has( "frame" ) || has( "bed" ) ) {
+            continue;
+        }
+        const SDL_Color c = curses_color_to_SDL( vp.info().color );
+        counts[( static_cast<Uint32>( c.r ) << 16 ) | ( static_cast<Uint32>( c.g ) << 8 ) | c.b]++;
+    }
+    Uint32 best_key = ( 110u << 16 ) | ( 120u << 8 ) | 140u; // gris acero
+    int best_count = 0;
+    for( const std::pair<const Uint32, int> &entry : counts ) {
+        if( entry.second > best_count ) {
+            best_count = entry.second;
+            best_key = entry.first;
+        }
+    }
+    return ensure_visible( SDL_Color{ static_cast<Uint8>( best_key >> 16 ),
+                                      static_cast<Uint8>( best_key >> 8 ),
+                                      static_cast<Uint8>( best_key ), 255 } );
+}
+
+// Los vehículos se dibujan como UN solo bloque bajo: todas sus casillas con el mismo color y
+// la misma altura, con una franja más clara arriba, así se ve como una pieza continua.
+// (Los sprites de las piezas están hechos para verse desde arriba y, de frente, se ven rotos.)
 // Devuelve false si en la casilla no hay parte de vehículo.
 bool vehicle_box_style( const level_cache &ch, const map &here, const tripoint_bub_ms &p,
+                        std::unordered_map<const vehicle *, SDL_Color> &color_cache,
                         SDL_Color &color, double &height )
 {
     if( !ch.get_veh_in_active_range() || !ch.get_veh_exists_at( p ) ) {
@@ -424,30 +461,13 @@ bool vehicle_box_style( const level_cache &ch, const map &here, const tripoint_b
     if( !ovp ) {
         return false;
     }
-    const vpart_display vd = ovp->vehicle().get_display_of_tile( ovp->mount_pos() );
-    if( vd.id.is_null() ) {
-        return false;
+    const vehicle *veh = &ovp->vehicle();
+    auto it = color_cache.find( veh );
+    if( it == color_cache.end() ) {
+        it = color_cache.emplace( veh, vehicle_body_color( *veh ) ).first;
     }
-    const std::string id = vd.id.str();
-    const auto has = [&id]( const char *word ) {
-        return id.find( word ) != std::string::npos;
-    };
-    color = ensure_visible( curses_color_to_SDL( vd.color ) );
-    height = 0.55; // carrocería: puertas, paneles, capó, baúl...
-    if( has( "wheel" ) || has( "tire" ) ) {
-        color = SDL_Color{ 45, 45, 50, 255 };
-        height = 0.3;
-    } else if( has( "windshield" ) || has( "window" ) ) {
-        color = SDL_Color{ 110, 165, 190, 255 };
-        height = 0.8;
-    } else if( has( "roof" ) ) {
-        height = 0.9;
-    } else if( has( "seat" ) || has( "bed" ) ) {
-        height = 0.4;
-    } else if( has( "frame" ) ) {
-        color = SDL_Color{ 85, 85, 92, 255 };
-        height = 0.2;
-    }
+    color = it->second;
+    height = 0.6;
     return true;
 }
 
@@ -676,6 +696,28 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     draw_gradient( renderer, geometry, area.x, horizon, area.w, area.y + area.h - horizon,
                    far_color, scale_color( floor_near, ambient ), 16 );
 
+    // ---- Opciones: campo de visión, calidad y distancia (menú Gráficos > Primera persona) ----
+    struct quality_settings {
+        int columns;      // rayos (columnas de pared) por cuadro
+        int floor_range;  // alcance máximo del suelo y el techo, en casillas
+        int sprite_range; // alcance máximo de sprites y marcadores
+        int sub_near;     // subdivisiones del suelo cerca de la cámara (menos de 4 casillas)
+        int sub_mid;      // ... a media distancia (4 a 9)
+        int sub_far;      // ... algo lejos (9 a 15)
+        bool ceiling;     // techo texturizado
+    };
+    const std::string quality_name = get_option<std::string>( "FP_QUALITY" );
+    quality_settings quality{ 320, 18, 20, 6, 3, 2, true }; // alta
+    if( quality_name == "low" ) {
+        quality = quality_settings{ 160, 10, 12, 2, 1, 1, false };
+    } else if( quality_name == "medium" ) {
+        quality = quality_settings{ 240, 14, 16, 4, 2, 1, true };
+    } else if( quality_name == "ultra" ) {
+        quality = quality_settings{ 480, 24, 24, 8, 4, 3, true };
+    }
+    const int draw_distance = std::clamp( get_option<int>( "FP_DISTANCE" ), 8, MAX_VIEW_DISTANCE );
+    const double fov_degrees = std::clamp( static_cast<double>( get_option<int>( "FP_FOV" ) ), 40.0, 110.0 );
+
     // ---- Cámara ----
     const point fd = facing_delta[facing];
     const double len = std::sqrt( static_cast<double>( fd.x * fd.x + fd.y * fd.y ) );
@@ -683,18 +725,19 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     const double dir_y = fd.y / len;
     // Plano de cámara perpendicular a la mirada (hacia la derecha en pantalla).
     // 0.66 da un campo de visión de unos 66 grados.
-    constexpr double fov_plane = 0.66;
+    // El plano de cámara es tan( campo de visión / 2 ): 67 grados dan 0.66 (el valor original)
+    const double fov_plane = std::tan( fov_degrees * 3.14159265358979323846 / 360.0 );
     const double plane_x = -dir_y * fov_plane;
     const double plane_y = dir_x * fov_plane;
 
     const double pos_x = pos.x() + 0.5;
     const double pos_y = pos.y() + 0.5;
-    const double max_dist = MAX_VIEW_DISTANCE;
-    const int max_steps = MAX_VIEW_DISTANCE * 3;
+    const double max_dist = draw_distance;
+    const int max_steps = draw_distance * 3;
 
     // Ancho de cada columna en píxeles: ~320 rayos por cuadro alcanzan y
     // mantienen bajo el costo en el celular.
-    const int col_w = std::max( 1, area.w / 320 );
+    const int col_w = std::max( 1, area.w / quality.columns );
 
     // ---- Suelo y techo con textura ----
     // Cada casilla vista (o recordada) se proyecta con perspectiva y se rellena con el sprite
@@ -704,7 +747,9 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         const double det = dir_x * plane_y - plane_x * dir_y;
         const double half_h = area.h / 2.0;
         constexpr double near_a = 0.25;
-        constexpr int floor_range = 18;
+        const int floor_range = std::min( quality.floor_range, draw_distance );
+        // Margen (en unidades del plano de cámara) para no descartar casillas a medio salir
+        const double edge_margin = 0.8 / fov_plane;
         std::unordered_map<int, const texture *> floor_tex_cache;
         std::unordered_map<std::string, const texture *> floor_mem_cache;
         std::vector<SDL_Vertex> verts;
@@ -723,7 +768,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 const double center_a = ( dx * plane_y - plane_x * dy ) / det;
                 const double center_b = ( dir_x * dy - dir_y * dx ) / det;
                 if( center_a < -0.6 || center_a > floor_range ||
-                    ( center_a > 0.5 && std::abs( center_b ) - 1.2 > center_a ) ) {
+                    ( center_a > 0.5 && std::abs( center_b ) - edge_margin > center_a ) ) {
                     continue;
                 }
 
@@ -767,8 +812,9 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
 
                 const bool has_roof = !ch.outside_cache[cx][cy];
                 // Más subdivisiones cerca de la cámara para que la textura no se deforme
-                const int n = center_a < 4.0 ? 6 : center_a < 9.0 ? 3 : center_a < 15.0 ? 2 : 1;
-                for( int pass = 0; pass < ( has_roof ? 2 : 1 ); pass++ ) {
+                const int n = center_a < 4.0 ? quality.sub_near : center_a < 9.0 ? quality.sub_mid :
+                              center_a < 15.0 ? quality.sub_far : 1;
+                for( int pass = 0; pass < ( has_roof && quality.ceiling ? 2 : 1 ); pass++ ) {
                     const bool ceiling = pass == 1;
                     verts.clear();
                     indices.clear();
@@ -855,6 +901,8 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         return it->second;
     };
 
+    // Color de cada vehículo (se calcula una vez por cuadro)
+    std::unordered_map<const vehicle *, SDL_Color> veh_color_cache;
     // Casillas "de cristal": ventanas, puertas abiertas y rejas o vallas
     std::unordered_map<int, glass_style> glass_cache;
     const auto glass_style_for = [&]( const tripoint_bub_ms &p ) -> const glass_style & {
@@ -1024,7 +1072,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     double vheight = 1.0;
                     const bool furn_opaque = here.has_furn( p ) && !here.furn( p )->transparent;
                     if( !furn_opaque && here.ter( p )->transparent &&
-                        vehicle_box_style( ch, here, p, vcol, vheight ) ) {
+                        vehicle_box_style( ch, here, p, veh_color_cache, vcol, vheight ) ) {
                         hit.color = ll == lit_level::LOW ? to_gray( vcol ) : vcol;
                         hit.tex = nullptr;
                         hit.height = vheight;
@@ -1049,8 +1097,8 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                         // Parte de vehículo que no tapa la vista: bloque bajo de color
                         SDL_Color vcol;
                         double vheight = 0.5;
-                        if( vehicle_box_style( ch, here, tripoint_bub_ms( map_x, map_y, z ), vcol,
-                                               vheight ) ) {
+                        if( vehicle_box_style( ch, here, tripoint_bub_ms( map_x, map_y, z ),
+                                               veh_color_cache, vcol, vheight ) ) {
                             glass_hit g;
                             g.dist = dist;
                             g.side = side;
@@ -1203,7 +1251,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             double light = 1.0;     // iluminación de la casilla
         };
         std::vector<billboard> boards;
-        constexpr int range = 20;
+        const int range = std::min( quality.sprite_range, draw_distance );
         // Resuelve (casilla - jugador) = depth * dir + lateral * plane
         const double det = dir_x * plane_y - plane_x * dir_y;
         creature_tracker &tracker = get_creature_tracker();
