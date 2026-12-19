@@ -139,23 +139,62 @@ class texture
 
         /// Dibuja solo una franja vertical del sprite (columna de píxeles `u` entre 0 y 1,
         /// de `strip_w` píxeles de ancho) estirada hasta `dstrect`, oscurecida con `shade` y con
-        /// opacidad `alpha` (255 = opaco). Lo usa la vista en primera persona para texturizar
-        /// paredes, ventanas y puertas.
+        /// opacidad `alpha` (255 = opaco). `rotation` son los cuartos de vuelta con que la vista
+        /// 2D rotaría el sprite (0 a 3, como en las piezas de vehículo según hacia dónde mira el
+        /// vehículo): la franja se toma del sprite ya girado. Lo usa la vista en primera persona
+        /// para texturizar paredes, ventanas y piezas de vehículo.
         int render_copy_strip( const SDL_Renderer_Ptr &renderer, const SDL_Rect *const dstrect,
                                const double u, const int strip_w, const Uint8 shade,
-                               const Uint8 alpha = 255 ) const {
+                               const Uint8 alpha = 255, const int rotation = 0 ) const {
             if( srcrect.w <= 0 || srcrect.h <= 0 ) {
                 return -1;
             }
-            const int sw = std::max( 1, std::min( strip_w, srcrect.w ) );
-            const int sx = std::max( 0, std::min( static_cast<int>( u * srcrect.w ), srcrect.w - sw ) );
+            const int sw = std::max( 1, strip_w );
+            const double uu = std::max( 0.0, std::min( u, 0.999999 ) );
             SDL_Rect strip = srcrect;
-            strip.x = srcrect.x + sx;
-            strip.w = sw;
+            SDL_Rect dst = *dstrect;
+            double angle = 0.0;
+            SDL_RendererFlip flip = SDL_FLIP_NONE;
+            switch( rotation & 3 ) {
+                default:
+                case 0: { // sin girar: columna u
+                    const int col = std::min( static_cast<int>( uu * srcrect.w ), srcrect.w - 1 );
+                    strip.x = srcrect.x + std::min( col, srcrect.w - std::min( sw, srcrect.w ) );
+                    strip.w = std::min( sw, srcrect.w );
+                    break;
+                }
+                case 2: { // 180 grados: columna 1 - u, boca abajo
+                    const int col = std::min( static_cast<int>( ( 1.0 - uu ) * srcrect.w ), srcrect.w - 1 );
+                    strip.x = srcrect.x + std::min( col, srcrect.w - std::min( sw, srcrect.w ) );
+                    strip.w = std::min( sw, srcrect.w );
+                    flip = SDL_FLIP_VERTICAL;
+                    break;
+                }
+                case 1:
+                case 3: {
+                    // Un cuarto de vuelta: una columna del sprite girado es una FILA del original,
+                    // que se dibuja girada. Igual que la 2D: 1 = -90 grados, 3 = +90 grados.
+                    const int row = rotation % 4 == 1
+                                    ? std::min( static_cast<int>( uu * srcrect.h ), srcrect.h - 1 )
+                                    : srcrect.h - 1 - std::min( static_cast<int>( uu * srcrect.h ), srcrect.h - 1 );
+                    strip.y = srcrect.y + row;
+                    strip.h = 1;
+                    angle = rotation % 4 == 1 ? -90.0 : 90.0;
+                    // SDL gira el rectángulo de destino alrededor de su centro: se dibuja con
+                    // las medidas intercambiadas para que, ya girado, ocupe `dstrect`
+                    const int cx = dstrect->x + dstrect->w / 2;
+                    const int cy = dstrect->y + dstrect->h / 2;
+                    dst.w = dstrect->h;
+                    dst.h = dstrect->w;
+                    dst.x = cx - dst.w / 2;
+                    dst.y = cy - dst.h / 2;
+                    break;
+                }
+            }
             SDL_SetTextureColorMod( sdl_texture_ptr.get(), shade, shade, shade );
             SDL_SetTextureAlphaMod( sdl_texture_ptr.get(), alpha );
-            const int ret = SDL_RenderCopyEx( renderer.get(), sdl_texture_ptr.get(), &strip, dstrect, 0,
-                                              nullptr, SDL_FLIP_NONE );
+            const int ret = SDL_RenderCopyEx( renderer.get(), sdl_texture_ptr.get(), &strip, &dst, angle,
+                                              nullptr, flip );
             SDL_SetTextureColorMod( sdl_texture_ptr.get(), 255, 255, 255 );
             SDL_SetTextureAlphaMod( sdl_texture_ptr.get(), 255 );
             return ret;
@@ -517,8 +556,12 @@ class cata_tiles
         /// Vista en primera persona: textura que se usa para pintar una pared de `id`
         /// (terreno o mueble). Prefiere el tramo recto ("_edge") o el centro ("_center")
         /// del multitile. Devuelve nullptr si el tileset no tiene sprite para ese id.
+        /// `rotation` (0 a 3) es el giro que la vista 2D le daría al sprite; `sprite_rotation`
+        /// devuelve los cuartos de vuelta que hay que aplicar al dibujarlo (0 si el tileset ya
+        /// tiene un sprite distinto para esa orientación o el sprite no gira).
         const texture *get_fp_wall_texture( const std::string &id, TILE_CATEGORY category,
-                                            const std::string &variant = "" );
+                                            const std::string &variant = "", int rotation = 0,
+                                            int *sprite_rotation = nullptr );
         /// Vista en primera persona: dibuja el sprite de `id` escalado a `height` píxeles de alto,
         /// centrado en `center_x` y apoyado en `bottom_y`. Se dibuja una vez por cada
         /// rectángulo de `clips` (las franjas de pantalla donde no hay una pared delante).

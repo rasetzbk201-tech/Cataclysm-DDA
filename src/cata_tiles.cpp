@@ -3036,8 +3036,11 @@ const texture *cata_tiles::get_fp_floor_texture( const std::string &id, TILE_CAT
 }
 
 const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATEGORY category,
-        const std::string &variant )
+        const std::string &variant, int rotation, int *sprite_rotation )
 {
+    if( sprite_rotation != nullptr ) {
+        *sprite_rotation = 0;
+    }
     std::optional<tile_lookup_res> res = find_tile_looks_like( id, category, variant );
     if( !res ) {
         return nullptr;
@@ -3057,7 +3060,15 @@ const texture *cata_tiles::get_fp_wall_texture( const std::string &id, TILE_CATE
     if( !picked || picked->empty() ) {
         return nullptr;
     }
-    return tileset_ptr->get_tile( ( *picked )[0] );
+    // Igual que la vista 2D: con varios sprites se elige el de la orientación; con uno solo,
+    // si el tile "rota", se gira al dibujarlo.
+    size_t index = 0;
+    if( picked->size() > 1 ) {
+        index = static_cast<size_t>( std::max( 0, rotation ) ) % picked->size();
+    } else if( tt->rotates && sprite_rotation != nullptr ) {
+        *sprite_rotation = std::max( 0, rotation ) % 4;
+    }
+    return tileset_ptr->get_tile( ( *picked )[index] );
 }
 
 bool cata_tiles::draw_fp_sprite( const std::string &id, TILE_CATEGORY category, int center_x,

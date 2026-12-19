@@ -29,6 +29,7 @@
 #include "point.h"
 #include "string_formatter.h"
 #include "type_id.h"
+#include "units_utility.h"
 #include "veh_type.h"
 #include "vehicle.h"
 #include "vpart_position.h"
@@ -415,7 +416,8 @@ bool remembered_wall( const avatar &you, const tripoint_abs_ms &p, std::string &
 // Parte de vehículo que se ve en una casilla: el vehículo, el id de su sprite ("vp_...")
 // y su variante. Devuelve false si en la casilla no hay parte de vehículo.
 bool vehicle_part_sprite( const level_cache &ch, const map &here, const tripoint_bub_ms &p,
-                          const vehicle *&veh, std::string &id, std::string &variant )
+                          const vehicle *&veh, std::string &id, std::string &variant,
+                          int &rotation, SDL_Color &color )
 {
     if( !ch.get_veh_in_active_range() || !ch.get_veh_exists_at( p ) ) {
         return false;
@@ -431,8 +433,18 @@ bool vehicle_part_sprite( const level_cache &ch, const map &here, const tripoint
     veh = &ovp->vehicle();
     id = "vp_" + vd.id.str();
     variant = vd.variant.id;
+    // La misma orientación que usa la vista 2D para girar los sprites de las piezas
+    rotation = angle_to_dir4( units::from_degrees( 270 ) - veh->face.dir() );
+    color = ensure_visible( curses_color_to_SDL( vd.color ) );
     return true;
 }
+
+// Textura de una pieza de vehículo opaca, con el giro que hay que darle y su color
+struct veh_wall_texture {
+    const texture *tex = nullptr;
+    int rotation = 0;
+    SDL_Color color{ 110, 120, 140, 255 };
+};
 
 enum class hit_kind : int {
     none,
@@ -447,6 +459,9 @@ struct ray_hit {
     point cell;
     SDL_Color color{ 0, 0, 0, 255 };
     const texture *tex = nullptr; // sprite del tileset para texturizar la pared (si hay)
+    int tex_rot = 0;              // cuartos de vuelta del sprite (piezas de vehículo)
+    bool backing = false;         // rellenar de color detrás del sprite (tapa los huecos)
+    SDL_Color backing_color{ 0, 0, 0, 255 };
     double u = 0.0;               // columna de la textura, de 0 a 1
     bool dim = false;             // poca luz (se ve en gris)
     double light = 1.0;           // iluminación de la casilla (0.3 a 1)
@@ -458,6 +473,7 @@ struct glass_style {
     const texture *tex = nullptr; // nullptr = esa casilla no se dibuja
     double height = 1.0;          // 1.0 = alto de una pared
     Uint8 alpha = 255;
+    int rot = 0;                  // cuartos de vuelta del sprite (piezas de vehículo)
 };
 
 struct glass_hit {
@@ -828,8 +844,11 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     // (nullptr = ese tipo no tiene sprite y se pinta de color sólido).
     std::unordered_map<int, const texture *> wall_tex_cache;
     std::unordered_map<std::string, const texture *> memory_tex_cache;
-    std::unordered_map<std::string, const texture *> veh_tex_cache;
-    const auto seen_wall_texture = [&]( const tripoint_bub_ms &p ) -> const texture * {
+    std::unordered_map<std::string, veh_wall_texture> veh_tex_cache;
+    const auto seen_wall_texture = [&]( const tripoint_bub_ms &p, int &tex_rot, bool &backing,
+    SDL_Color & backing_color ) -> const texture * {
+        tex_rot = 0;
+        backing = false;
         if( here.has_furn( p ) ) {
             const furn_id f = here.furn( p );
             if( !f->transparent ) {
@@ -848,16 +867,26 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             const vehicle *pv = nullptr;
             std::string vid;
             std::string vvar;
-            if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar ) ) {
+            int vrot = 0;
+            SDL_Color vcolor{ 110, 120, 140, 255 };
+            if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar, vrot, vcolor ) ) {
                 return nullptr;
             }
-            const std::string key = vid + "|" + vvar;
+            const std::string key = vid + "|" + vvar + "|" + std::to_string( vrot );
             auto vit = veh_tex_cache.find( key );
             if( vit == veh_tex_cache.end() ) {
-                vit = veh_tex_cache.emplace( key, tiles.get_fp_wall_texture( vid,
-                                             TILE_CATEGORY::VEHICLE_PART, vvar ) ).first;
+                veh_wall_texture vw;
+                vw.tex = tiles.get_fp_wall_texture( vid, TILE_CATEGORY::VEHICLE_PART, vvar, vrot,
+                                                    &vw.rotation );
+                vw.color = vcolor;
+                vit = veh_tex_cache.emplace( key, vw ).first;
             }
-            return vit->second;
+            tex_rot = vit->second.rotation;
+            // Las esquinas transparentes de los sprites dejaban huecos: se rellenan con el
+            // color de la pieza
+            backing = vit->second.tex != nullptr;
+            backing_color = vit->second.color;
+            return vit->second.tex;
         }
         auto it = wall_tex_cache.find( t.to_i() );
         if( it == wall_tex_cache.end() ) {
@@ -880,7 +909,10 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
     {
         std::string unused_id;
         std::string unused_variant;
-        vehicle_part_sprite( ch, here, pos, own_veh, unused_id, unused_variant );
+        int unused_rot = 0;
+        SDL_Color unused_color{ 0, 0, 0, 255 };
+        vehicle_part_sprite( ch, here, pos, own_veh, unused_id, unused_variant, unused_rot,
+                             unused_color );
     }
     std::unordered_map<std::string, glass_style> veh_glass_cache;
     // Casillas "de cristal": ventanas, puertas abiertas y rejas o vallas
@@ -945,7 +977,9 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         const vehicle *pv = nullptr;
         std::string vid;
         std::string vvar;
-        if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar ) ) {
+        int vrot = 0;
+        SDL_Color vcolor{ 0, 0, 0, 255 };
+        if( !vehicle_part_sprite( ch, here, p, pv, vid, vvar, vrot, vcolor ) ) {
             return nullptr;
         }
         const bool own = pv == own_veh;
@@ -956,11 +990,11 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
         if( ( opaque_part && !own ) || ( own && !window ) ) {
             return nullptr; // las paredes de otros vehículos las dibuja el rayo; las piezas propias no
         }
-        const std::string key = vid + "|" + vvar;
+        const std::string key = vid + "|" + vvar + "|" + std::to_string( vrot );
         auto it = veh_glass_cache.find( key );
         if( it == veh_glass_cache.end() ) {
             glass_style gs;
-            gs.tex = tiles.get_fp_wall_texture( vid, TILE_CATEGORY::VEHICLE_PART, vvar );
+            gs.tex = tiles.get_fp_wall_texture( vid, TILE_CATEGORY::VEHICLE_PART, vvar, vrot, &gs.rot );
             if( window ) {
                 gs.height = 0.8;
                 gs.alpha = 150;
@@ -993,7 +1027,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
             const double shade = ( it->side == 1 ? 0.78 : 1.0 ) * std::max( 0.18, 1.0 / ( 1.0 + d * 0.12 ) ) * it->light;
             it->style->tex->render_copy_strip( renderer, &dst, it->u, 1,
                                                static_cast<Uint8>( std::clamp( shade * 255.0, 0.0, 255.0 ) ),
-                                               it->style->alpha );
+                                               it->style->alpha, it->style->rot );
         }
     };
 
@@ -1070,7 +1104,10 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                             const vehicle *pv = nullptr;
                             std::string vid;
                             std::string vvar;
-                            if( vehicle_part_sprite( ch, here, p, pv, vid, vvar ) && pv == own_veh ) {
+                            int vrot = 0;
+                            SDL_Color vcolor{ 0, 0, 0, 255 };
+                            if( vehicle_part_sprite( ch, here, p, pv, vid, vvar, vrot, vcolor ) &&
+                                pv == own_veh ) {
                                 opaque = false;
                             }
                         }
@@ -1084,7 +1121,7 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                     }
                     hit.kind = hit_kind::seen;
                     hit.color = c;
-                    hit.tex = seen_wall_texture( p );
+                    hit.tex = seen_wall_texture( p, hit.tex_rot, hit.backing, hit.backing_color );
                     hit.dim = ll == lit_level::LOW;
                     hit.light = light_at( map_x, map_y );
                     hit.dist = dist;
@@ -1167,8 +1204,14 @@ bool draw_view( cata_tiles &tiles, const SDL_Renderer_Ptr &renderer,
                 const int tex_h = std::min( line_h, area.h * 8 );
                 const SDL_Rect dst{ area.x + sx, horizon - tex_h / 2, w, tex_h };
                 const double tex_shade = shade;
+                if( hit.backing ) {
+                    // Fondo del color de la pieza: tapa los huecos de las esquinas transparentes
+                    geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top },
+                                    scale_color( hit.backing_color, shade ) );
+                }
                 hit.tex->render_copy_strip( renderer, &dst, hit.u, 1,
-                                            static_cast<Uint8>( std::clamp( tex_shade * 255.0, 0.0, 255.0 ) ) );
+                                            static_cast<Uint8>( std::clamp( tex_shade * 255.0, 0.0, 255.0 ) ),
+                                            255, hit.tex_rot );
             } else {
                 geometry->rect( renderer, SDL_Rect{ area.x + sx, top, w, bottom - top },
                                 scale_color( hit.color, shade ) );
